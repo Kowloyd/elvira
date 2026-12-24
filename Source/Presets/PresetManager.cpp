@@ -150,7 +150,7 @@ juce::String PresetManager::importFiles (const juce::Array<juce::File>& files, c
             {
                 const auto* z = zip.getEntry (i); if (! z->filename.endsWithIgnoreCase (extension) || z->uncompressedSize > most) continue;   // only the last part of the stored path is used
                 const std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (i)); if (in == nullptr) continue;
-                juce::MemoryBlock data; in->readIntoMemoryBlock (data, (ssize_t) most); take (data.toString(), z->filename.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false).dropLastCharacters (9), into);
+                juce::MemoryBlock data; in->readIntoMemoryBlock (data, (juce::pointer_sized_int) most); take (data.toString(), z->filename.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false).dropLastCharacters (9), into);
             }
         }
         else if (f.getSize() <= most) take (f.loadFileAsString(), f.getFileNameWithoutExtension(), bank.isEmpty() ? juce::String (kDefaultBank) : bank);
