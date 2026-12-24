@@ -1,10 +1,12 @@
 // Plays every factory preset, measures it and compares all of them with one another.
 // qex_presets            checks (used by ctest)
 // qex_presets levels F   writes the volume of each preset to file F
+// qex_presets speed      measures the processor load
 // qex_presets report     prints measurements and nearest neighbours
 #include "Core/SynthEngine.h"
 #include "Presets/FactoryPresets.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -45,8 +47,29 @@ static Measure play (const FactorySound& s, int category, bool full)
     return m;
 }
 
+// Load of one core with eight held notes, 48 kHz, Normal, 256-sample blocks; best of three, so that other programs disturb less.
+static int speed()
+{
+    double sum = 0, most = 0; int n = 0; std::string name;
+    for (int i = 0; i < (int) factoryPresets().size(); i += 7)
+    {
+        double best = 1e9; FactorySound s; buildFactory (i, s);
+        for (int rep = 0; rep < 3; ++rep)
+        {
+            auto e = std::make_unique<SynthEngine>(); e->params = s.sound.params; auto& g = e->params.global; g[GP::gClock] = 2; g[GP::gPlay] = s.needsPlay; e->prepare (48000); e->setModulation (s.sound.mods); e->setSequences (s.sound.sequences); e->setEffectOrder (s.sound.order); e->setHarmony (s.harmony);
+            double l[256], r[256]; std::vector<Event> ev; for (int k = 0; k < 8; ++k) ev.push_back ({ Event::NoteOn, 0, 0, 36 + k * 5, 0.8 });
+            for (int k = 0; k < 20; ++k) e->process (l, r, 256, ev.data(), k == 0 ? 8 : 0);
+            const auto start = std::chrono::steady_clock::now(); for (int k = 0; k < 100; ++k) e->process (l, r, 256, nullptr, 0);
+            best = std::min (best, std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count() / (100 * 256 / 48000.0) * 100);
+        }
+        sum += best; ++n; if (best > most) { most = best; name = factoryPresets()[(size_t) i].name; }
+    }
+    std::printf ("average load %.1f %% of a core, highest %.1f %% (%s), %d presets\n", sum / n, most, name.c_str(), n); return 0;
+}
+
 int main (int argc, char** argv)
 {
+    if (argc > 1 && std::string (argv[1]) == "speed") return speed();
     const std::string mode = argc > 1 ? argv[1] : ""; const auto& bank = factoryPresets(); int failures = 0; auto check = [&] (bool ok, const std::string& t) { if (! ok) { ++failures; std::printf ("  FAIL  %s\n", t.c_str()); } };
     std::array<int, kNumPresetCategories> count {}; std::set<std::string> names, recipes; for (auto& p : bank) { ++count[(size_t) p.category]; check (names.insert (p.name).second, "name used twice: " + p.name); check (recipes.insert (p.recipe).second, "recipe used twice: " + p.name); check (! p.tags.empty(), "no tags: " + p.name); }
     check (bank.size() == 300, std::to_string (bank.size()) + " presets"); for (int c = 0; c < kNumPresetCategories; ++c) check (count[(size_t) c] == presetCategories[c].count, std::string (presetCategories[c].name) + ": " + std::to_string (count[(size_t) c]));

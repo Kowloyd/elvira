@@ -33,6 +33,9 @@ jobs:
       - name: Tests (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a ctest --test-dir build -C Release --output-on-failure --parallel 3
+      - name: Speed
+        if: runner.os == 'Windows'
+        run: build/Release/qex_presets.exe speed
       - name: Audio Unit validation
         if: runner.os == 'macOS'
         run: |
