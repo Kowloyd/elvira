@@ -1,5 +1,4 @@
 #include "PluginEditor.h"
-#include "Presets/StarterPatches.h"
 #include "Voices/VoiceEnvelope.h"
 #include "Voices/VoiceFilter.h"
 
@@ -150,23 +149,10 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     auto row = [this] (std::initializer_list<K> ks, juce::Colour c, int x, int y, int w = 57) { for (auto& k : ks) { knob (k.p, k.n, c, x, y, w); x += w; } };
 
     // Top line
-    for (auto& s : qe::starterPatches()) patches.addItem (s.name, patches.getNumItems() + 1);
-    patches.setTitle ("Patch"); patches.onChange = [this] { if (patches.getSelectedItemIndex() >= 0) { proc.loadStarterPatch (patches.getSelectedItemIndex()); shownPatch = proc.patchName; } };
-    addAndMakeVisible (patches); patches.setBounds (300, 14, 190, 24);
-    openFile.setBounds (496, 14, 52, 24); saveFile.setBounds (552, 14, 52, 24);
-    openFile.onClick = [this]
-    {
-        chooser = std::make_unique<juce::FileChooser> ("Open patch", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.qexpatch");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& c)
-        { if (c.getResult().existsAsFile() && ! proc.loadPatchFile (c.getResult())) { message = "This is not a patch file."; messageTicks = 120; repaint(); } });
-    };
-    saveFile.onClick = [this]
-    {
-        chooser = std::make_unique<juce::FileChooser> ("Save patch", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (proc.patchName + ".qexpatch"), "*.qexpatch");
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting, [this] (const juce::FileChooser& c)
-        { const auto f = c.getResult(); if (f != juce::File() && ! proc.savePatchFile (f.withFileExtension ("qexpatch"))) { message = "The patch could not be saved there."; messageTicks = 120; repaint(); } });
-    };
-    addAndMakeVisible (openFile); addAndMakeVisible (saveFile);
+    patchButton.setBounds (328, 14, 190, 24); previous.setBounds (300, 14, 24, 24); following.setBounds (522, 14, 24, 24); saveFile.setBounds (552, 14, 52, 24);
+    patchButton.setTooltip ("Opens the preset browser"); patchButton.setTitle ("Preset"); patchButton.onClick = [this] { showPage (page == 7 ? 0 : 7); }; previous.setTooltip ("Previous preset in the browser's list"); following.setTooltip ("Next preset in the browser's list");
+    previous.onClick = [this] { presetPg->step (-1); }; following.onClick = [this] { presetPg->step (1); }; saveFile.onClick = [this] { showPage (7); presetPg->beginSave(); };
+    for (auto* b : { &patchButton, &previous, &following, &saveFile }) addAndMakeVisible (b);
     menu (GP::gMode, 700, 15, 86, true); knob (GP::gPoly, "Voices", zinc, 790, 0, 54, 52, true);
     menu (GP::gSteal, 850, 15, 100, true)->setTooltip ("Which voice gives way when all are busy");
     menu (GP::gPriority, 954, 15, 62, true)->setTooltip ("Which held key sounds in Mono and Unison");
@@ -279,6 +265,7 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     voicePg = std::make_unique<VoicePage> (ctx, [this] (int v) { selectVoice (v); }); addChildComponent (*voicePg); voicePg->setBounds (0, 110, kWidth, 630);
     performPg = std::make_unique<PerformPage> (ctx); addChildComponent (*performPg); performPg->setBounds (0, 110, kWidth, 630);
     wavePg = std::make_unique<WavePage> (ctx); addChildComponent (*wavePg); wavePg->setBounds (0, 110, kWidth, 630);
+    presetPg = std::make_unique<PresetPage> (proc); addChildComponent (*presetPg); presetPg->setBounds (0, 110, kWidth, 630);
     const char* names[] = { "Sound", "Mod", "Seq", "Effects", "Voice", "Perform" };
     for (int i = 0; i < 6; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
     for (int i = 0; i < 6; ++i) pageButtons[i].setBounds (1016 + (i % 3) * 54, 58 + (i / 3) * 24, 52, 22);
@@ -307,14 +294,14 @@ void Panel::showPage (int p)
 {
     page = p;
     for (auto* c : soundPage) c->setVisible (p == 0);
-    modPage->setVisible (p == 1); seqPage->setVisible (p == 2); fxPage->setVisible (p == 3); voicePg->setVisible (p == 4); performPg->setVisible (p == 5); wavePg->setVisible (p == 6);
+    modPage->setVisible (p == 1); seqPage->setVisible (p == 2); fxPage->setVisible (p == 3); voicePg->setVisible (p == 4); performPg->setVisible (p == 5); wavePg->setVisible (p == 6); presetPg->setVisible (p == 7);
     for (int i = 0; i < 6; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
     refreshPage();
 }
 
 void Panel::refreshPage()
 {
-    switch (page) { case 0: updateRelevance(); break; case 1: modPage->refresh(); break; case 2: seqPage->refresh(); break; case 3: fxPage->refresh(); break; case 4: voicePg->refresh(); break; case 5: performPg->refresh(); break; default: wavePg->refresh(); break; }
+    switch (page) { case 0: updateRelevance(); break; case 1: modPage->refresh(); break; case 2: seqPage->refresh(); break; case 3: fxPage->refresh(); break; case 4: voicePg->refresh(); break; case 5: performPg->refresh(); break; case 6: wavePg->refresh(); break; default: presetPg->refresh(); break; }
 }
 
 void Panel::updateLiveValues()
@@ -371,7 +358,7 @@ void Panel::timerCallback()
     updateLiveValues();
     // MIDI Learn is shown on every control, so a change redraws the panel.
     const auto midiNow = std::make_tuple (proc.learnMode, proc.isWaitingForController(), proc.numControllers()); if (midiNow != shownMidi) { shownMidi = midiNow; repaint(); }
-    if (shownPatch != proc.patchName) { shownPatch = proc.patchName; patches.setText (shownPatch, juce::dontSendNotification); }
+    if (shownPatch != proc.patchName) { shownPatch = proc.patchName; patchButton.setButtonText (shownPatch); }
     if (messageTicks > 0 && --messageTicks == 0) repaint();
 }
 

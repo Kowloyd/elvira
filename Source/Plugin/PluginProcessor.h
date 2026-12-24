@@ -3,6 +3,7 @@
 #include "Core/SynthEngine.h"
 #include "Oscillators/WavetableEditing.h"
 #include "Performance/Randomizer.h"
+#include "Presets/PresetManager.h"
 
 class QexProcessor final : public juce::AudioProcessor, private juce::Timer
 {
@@ -37,6 +38,12 @@ public:
     juce::RangedAudioParameter* voiceParam (int voice, int index) const { return voicePtr[(size_t) voice][(size_t) index]; }
     juce::RangedAudioParameter* globalParam (int index) const { return globalPtr[(size_t) index]; }
     void loadStarterPatch (int index);
+    void loadFactoryPreset (int index);
+    PresetManager presets { *this };
+    juce::String presetKey;                       // the preset that was loaded last, see PresetManager::Entry::key()
+    juce::ValueTree presetState() { return createState (false); }
+    juce::ValueTree factoryState (int index);     // a factory preset in the form of a patch file
+    void rememberSound();                         // for the way back, see undoRandomize()
     void copyVoiceToAll (int voice);
     juce::String loadUserWavetable (const juce::File&);   // returns an error text, or empty
     bool savePatchFile (const juce::File&);
@@ -124,6 +131,7 @@ private:
     static qe::SequencePatch sequencesFromTree (const juce::ValueTree&);
     static juce::ValueTree soundToTree (const qe::SoundState&, const juce::Identifier&);
     static void soundFromTree (const juce::ValueTree&, qe::SoundState&);
+    static juce::ValueTree harmonyToTree (const qe::HarmonyData&, const juce::String& scaleName);
     static juce::String orderToText (const qe::EffectOrder&);
     static qe::EffectOrder orderFromText (const juce::String&);
     void commitMorph();

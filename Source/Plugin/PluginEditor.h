@@ -5,6 +5,7 @@
 #include "../GUI/VoicePage.h"
 #include "../GUI/PerformPage.h"
 #include "../GUI/WavePage.h"
+#include "../GUI/PresetPage.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 // Working panel: Sound, Modulation, Sequencer, Effects, Voice and Performance pages. It is laid out at 1200 x 850 and scales 75-150 %.
@@ -16,11 +17,13 @@ public:
     ~Panel() override;
     void paint (juce::Graphics&) override;
     void resized() override;
-    void showPage (int);   // 0 sound, 1 modulation, 2 sequencer, 3 effects, 4 voice, 5 performance, 6 wavetable editor
+    void showPage (int);   // 0 sound, 1 modulation, 2 sequencer, 3 effects, 4 voice, 5 performance, 6 wavetable editor, 7 presets
     ModPage& modulationPage() { return *modPage; }
     FxPage& effectsPage() { return *fxPage; }
     SeqPage& sequencerPage() { return *seqPage; }
     VoicePage& voicePage() { return *voicePg; }
+    void refreshNow() { timerCallback(); }
+    PresetPage& presetPage() { return *presetPg; }
     WavePage& wavePage() { return *wavePg; }
     void mouseDown (const juce::MouseEvent&) override;   // the name opens the size menu
     void rememberScale (double s) { proc.interfaceScale = s; }
@@ -55,6 +58,7 @@ private:
     std::unique_ptr<VoicePage> voicePg;
     std::unique_ptr<PerformPage> performPg;
     std::unique_ptr<WavePage> wavePg;
+    std::unique_ptr<PresetPage> presetPg;
     std::tuple<bool, bool, int> shownMidi { false, false, 0 };
     juce::TextButton pageButtons[6];
     void refreshPage();
@@ -63,8 +67,7 @@ private:
     juce::OwnedArray<VoiceButton> voiceButtons;
     juce::OwnedArray<Display> displays;
     juce::ToggleButton link { "Edit all voices" };
-    juce::TextButton copyAll { "Copy to all" }, loadTable { "Edit" }, saveFile { "Save" }, openFile { "Open" };
-    juce::ComboBox patches;
+    juce::TextButton copyAll { "Copy to all" }, loadTable { "Edit" }, saveFile { "Save" }, patchButton { "Init" }, previous { "<" }, following { ">" };
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TooltipWindow tooltips { this, 600 };

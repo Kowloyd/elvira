@@ -200,6 +200,31 @@ void QexProcessor::loadStarterPatch (int index)
     patchName = bank[(size_t) index].name;
 }
 
+// Settings of the instrument that a preset leaves as they are.
+static bool staysOnLoad (int i) { switch (i) { case GP::gQuality: case GP::gMpe: case GP::gMpeBend: case GP::gBend: case GP::gTune: case GP::gClock: case GP::gBpm: case GP::gPlay: case GP::gFollow: case GP::gMidiOut: return true; default: return false; } }
+
+void QexProcessor::loadFactoryPreset (int index)
+{
+    if (index < 0 || index >= (int) factoryPresets().size()) return;
+    const auto s = std::make_unique<FactorySound>(); buildFactory (index, *s); applySound (s->sound);
+    for (int p : { (int) GP::mtSystem, (int) GP::mtMap, (int) GP::mtRoot }) setValue (globalParam (p), s->sound.params.global[(size_t) p]);
+    if (s->harmony.degrees > 0) { harmony.cents = s->harmony.cents; harmony.degrees = s->harmony.degrees; scaleName = s->scaleName; commitHarmony(); }
+    patchName = factoryPresets()[(size_t) index].name;
+}
+
+juce::ValueTree QexProcessor::factoryState (int index)
+{
+    if (index < 0 || index >= (int) factoryPresets().size()) return {};
+    const auto s = std::make_unique<FactorySound>(); buildFactory (index, *s); juce::ValueTree t (apvts.state.getType()); t.setProperty ("version", kStateVersion, nullptr);
+    auto add = [&t] (const juce::String& id, double v) { juce::ValueTree p ("PARAM"); p.setProperty ("id", id, nullptr); p.setProperty ("value", v, nullptr); t.appendChild (p, nullptr); };
+    for (int v = 0; v < kNumVoices; ++v) for (int i = 0; i < VP::count; ++i) add (voiceId (v, i), s->sound.params.voice[(size_t) v][(size_t) i]);
+    for (int i = 0; i < GP::count; ++i) add (globalParams[(size_t) i].id, s->sound.params.global[(size_t) i]);
+    t.setProperty ("effectOrder", orderToText (s->sound.order), nullptr); t.appendChild (modsToTree (s->sound.mods), nullptr); t.appendChild (sequencesToTree (s->sound.sequences), nullptr); t.appendChild (harmonyToTree (s->harmony, s->scaleName), nullptr);
+    return t;
+}
+
+void QexProcessor::rememberSound() { undoSound = std::make_unique<SoundState>(); captureSound (*undoSound); undoName = patchName; }
+
 void QexProcessor::captureSound (SoundState& s) const
 {
     for (int v = 0; v < kNumVoices; ++v) for (int i = 0; i < VP::count; ++i) s.params.voice[(size_t) v][(size_t) i] = voiceRaw[(size_t) v][(size_t) i]->load();
@@ -322,7 +347,7 @@ void QexProcessor::randomizeFinished()
 {
     randomJob.stopThread (1000);
     if (! randomJob.result.changed) { randomMessage = "No good result this time. The sound is unchanged."; return; }
-    undoSound = std::make_unique<SoundState>(); captureSound (*undoSound); undoName = patchName;
+    rememberSound();
     applySound (*randomJob.sound);
     if (! patchName.endsWith (" *")) patchName << " *";
     randomMessage = "New sound after " + juce::String (randomJob.result.attempts) + (randomJob.result.attempts == 1 ? " try." : " tries.");
@@ -539,6 +564,14 @@ juce::String QexProcessor::loadUserWavetable (const juce::File& file)
     return {};
 }
 
+juce::ValueTree QexProcessor::harmonyToTree (const HarmonyData& harmony, const juce::String& scaleName)
+{
+    juce::ValueTree h ("HARMONY"); juce::StringArray c, m;
+    for (int i = 0; i < harmony.degrees; ++i) c.add (juce::String (harmony.cents[(size_t) i], 6));
+    for (int i = 0; i < harmony.memoryCount; ++i) m.add (juce::String (harmony.memory[(size_t) i]));
+    h.setProperty ("scale", c.joinIntoString (" "), nullptr); h.setProperty ("scaleName", scaleName, nullptr); h.setProperty ("chord", m.joinIntoString (" "), nullptr); return h;
+}
+
 juce::ValueTree QexProcessor::createState (bool project)
 {
     auto state = apvts.copyState();
@@ -550,13 +583,9 @@ juce::ValueTree QexProcessor::createState (bool project)
     for (const char* type : { "MODULATION", "SEQUENCES", "HARMONY", "MORPH_A", "MORPH_B" }) while (state.getChildWithName (type).isValid()) state.removeChild (state.getChildWithName (type), nullptr);
     state.appendChild (modsToTree (mods), nullptr);
     state.appendChild (sequencesToTree (sequences), nullptr);
-    {
-        juce::ValueTree h ("HARMONY"); juce::StringArray c, m;
-        for (int i = 0; i < harmony.degrees; ++i) c.add (juce::String (harmony.cents[(size_t) i], 6));
-        for (int i = 0; i < harmony.memoryCount; ++i) m.add (juce::String (harmony.memory[(size_t) i]));
-        h.setProperty ("scale", c.joinIntoString (" "), nullptr); h.setProperty ("scaleName", scaleName, nullptr); h.setProperty ("chord", m.joinIntoString (" "), nullptr); state.appendChild (h, nullptr);
-    }
+    state.appendChild (harmonyToTree (harmony, scaleName), nullptr);
     for (int side : { 0, 1 }) if (hasMorph (side)) { auto t = soundToTree (side ? morph->b : morph->a, side ? "MORPH_B" : "MORPH_A"); t.setProperty ("name", morphName (side), nullptr); state.appendChild (t, nullptr); }
+    if (project) state.setProperty ("presetKey", presetKey, nullptr); else state.removeProperty ("presetKey", nullptr);
     if (project)   // belongs to the studio, not to the sound, so patch files leave it out
     {
         juce::StringArray m;
@@ -564,7 +593,7 @@ juce::ValueTree QexProcessor::createState (bool project)
         state.setProperty ("midiMap", m.joinIntoString (" "), nullptr); state.setProperty ("interfaceScale", interfaceScale, nullptr);
     }
     else { state.removeProperty ("midiMap", nullptr); state.removeProperty ("interfaceScale", nullptr); }
-    for (const char* p : { "userTableFrame", "userTableName" }) state.removeProperty (p, nullptr);
+    for (const char* p : { "userTableFrame", "userTableName", "presetCategory", "presetTags", "presetNotes" }) state.removeProperty (p, nullptr);
     if (! frames.empty())
     {
         const auto flat = WaveEdit::flatten (frames);
@@ -587,11 +616,14 @@ void QexProcessor::applyState (const juce::ValueTree& state, bool project)
             const int cc = f[0].getIntValue(), v = f[1].getIntValue(), i = v < 0 ? findGlobalParam (f[2].toRawUTF8()) : findVoiceParam (f[2].toRawUTF8());
             if (canLearn (cc) && v >= -1 && v <= kNumVoices && i >= 0) ccMap[(size_t) cc] = { i, v };
         }
+        presetKey = state["presetKey"].toString();
         updateTimer(); const double scale = state.getProperty ("interfaceScale", 1.0); interfaceScale = std::isfinite (scale) ? juce::jlimit (0.75, 1.5, scale) : 1.0;
     }
+    std::array<float, GP::count> keep {}; for (int i = 0; i < GP::count; ++i) keep[(size_t) i] = globalParam (i)->getValue();
     // Start from defaults, so a state saved before a parameter existed loads predictably.
     for (auto* p : getParameters()) p->setValueNotifyingHost (p->getDefaultValue());
     apvts.replaceState (state);
+    if (! project) for (int i = 0; i < GP::count; ++i) if (staysOnLoad (i)) globalParam (i)->setValueNotifyingHost (keep[(size_t) i]);
     mods = modsFromTree (state.getChildWithName ("MODULATION")); commitModulation (false);
     sequences = sequencesFromTree (state.getChildWithName ("SEQUENCES")); commitSequences (false);
     {
@@ -648,7 +680,7 @@ bool QexProcessor::savePatchFile (const juce::File& f)
 bool QexProcessor::loadPatchFile (const juce::File& f)
 {
     const auto xml = juce::XmlDocument::parse (f);
-    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return false;
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()) || xml->getChildByName ("PARAM") == nullptr) return false;
     applyState (juce::ValueTree::fromXml (*xml), false);
     return true;
 }

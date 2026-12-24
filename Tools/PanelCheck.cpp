@@ -31,6 +31,7 @@ int main (int argc, char** argv)
     proc.setRateAndBufferSizeDetails (48000, 512); proc.prepareToPlay (48000, 512);
     QexEditor editor (proc);
 
+    const auto presetDir = juce::File::createTempFile ("browser"); proc.presets.setFolder (presetDir);
     juce::Array<ParamControl*> controls; collect (editor, controls);
     std::array<int, qe::VP::count> seen {}; std::array<int, qe::GP::count> seenG {};
     controls.removeIf ([&proc] (ParamControl* c) { return c->findParentComponentOfClass<WavePage>() != nullptr || c->findParentComponentOfClass<PerformPage>() != nullptr && c->param() != proc.globalParam (qe::GP::mph) && c->param() != proc.globalParam (qe::GP::mphOn); });   // that page repeats controls on purpose
@@ -126,6 +127,28 @@ int main (int argc, char** argv)
         proc.loadStarterPatch (0); editor.getPanel().showPage (0);
     }
 
+    // Preset browser and manager, in a folder of their own
+    {
+        const auto dir = juce::File::createTempFile ("presets"); dir.createDirectory(); auto& pm = proc.presets; pm.setFolder (dir.getChildFile ("Presets")); auto& bp = editor.getPanel().presetPage(); editor.getPanel().showPage (7); using F = PresetManager::Filter;
+        bp.setFilter ({}); check (bp.numShown() == 300, "300 factory presets in the browser"); F f; f.category = "Cinematic"; bp.setFilter (f); check (bp.numShown() == 35, "category filter"); f = {}; f.search = "bell dark"; bp.setFilter (f); const int some = bp.numShown(); f.search = "zzzz"; bp.setFilter (f); check (some > 0 && some < 40 && bp.numShown() == 0, "search: " + juce::String (some)); f = {}; f.tag = "bass"; bp.setFilter (f); check (bp.numShown() >= 8, "tag filter: " + juce::String (bp.numShown()));
+        f = {}; f.category = "Rhythmic Sequences"; bp.setFilter (f); bp.step (1); const auto one = proc.presetKey; bp.step (1); const auto two = proc.presetKey; bp.step (-1); check (one.isNotEmpty() && one != two && proc.presetKey == one, "previous and next");
+        // The sound of a preset: saved, loaded in another instance, compared value by value
+        auto distance = [] (QexProcessor& a, QexProcessor& b) { qe::SoundState x, y; a.captureSound (x); b.captureSound (y); double d = 0; for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < qe::VP::count; ++i) d = std::max (d, std::abs (x.params.voice[v][i] - y.params.voice[v][i]) / (qe::voiceParams[i].max - qe::voiceParams[i].min)); for (size_t i = 0; i < qe::GP::count; ++i) if (i != qe::GP::gPlay && i != qe::GP::mph) d = std::max (d, std::abs (x.params.global[i] - y.params.global[i]) / (qe::globalParams[i].max - qe::globalParams[i].min)); for (size_t i = 0; i < x.mods.slots.size(); ++i) { const auto &m = x.mods.slots[i], &n = y.mods.slots[i]; if (m.source != n.source || m.dest != n.dest || m.targetVoice != n.targetVoice || std::abs (m.amount - n.amount) > 1e-6) d = 9; } for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < 32; ++i) { const auto &m = x.sequences.seq[v].steps[i], &n = y.sequences.seq[v].steps[i]; if (m.note != n.note || m.gate != n.gate || std::abs (m.length - n.length) > 1e-4) d = 9; } if (x.order != y.order) d = 9; return d; };
+        const auto second = std::make_unique<QexProcessor>(); second->presets.setFolder (dir.getChildFile ("Presets")); double worst = 0; juce::String worstName;
+        for (int i = 0; i < 300; i += 7) { const auto e = pm.all()[(size_t) i]; pm.load (e); const auto file = dir.getChildFile ("x.qexpatch"); pm.exportPreset (e, file); second->loadPatchFile (file); const double d = distance (proc, *second); if (d > worst) { worst = d; worstName = e.name; } if (proc.harmony.degrees != second->harmony.degrees && valueOf (qe::GP::mtSystem) > 3.5f) worst = 9; }
+        check (worst < 1e-5, "every seventh factory preset, exported and opened elsewhere, is the same sound " + worstName);
+        const auto factory = pm.all()[12]; juce::String key; check (pm.duplicate (factory, &key).isEmpty() && pm.get (key) != nullptr && pm.get (key)->category == factory.category, "duplicate a factory preset"); check (pm.change (factory, {}).isNotEmpty() && pm.remove (factory).isNotEmpty(), "factory presets are protected");
+        pm.load (pm.all()[40]); auto* cut = proc.voiceParam (0, qe::VP::fCut); cut->setValueNotifyingHost (0.4321f); check (pm.save ({ "My / Test: 1", "Live set", "My own", "Dark, bass ,dark", "Line one\nline two" }, false).isEmpty(), "save"); const auto mine = proc.presetKey; const auto* e = pm.get (mine);
+        check (e != nullptr && e->tags == "dark,bass" && e->category == "My own" && e->notes.contains ("line two") && pm.categories().contains ("My own") && pm.banks().contains ("Live set"), "name, bank, category, tags and notes are kept"); check (pm.save ({ "My / Test: 1", "Live set", {}, {}, {} }, false).isNotEmpty(), "nothing is overwritten unasked");
+        proc.loadStarterPatch (0); pm.load (*pm.get (mine)); check (std::abs (cut->getValue() - 0.4321f) < 1e-5f, "load");
+        pm.setFavourite (*pm.get (mine), true); pm.setFavourite (factory, true); check (pm.change (*pm.get (mine), { "Renamed", "Second bank", "Cinematic", "x", "" }).isEmpty() && pm.get (mine) == nullptr && pm.get ("user/Second bank/Renamed") != nullptr && proc.presetKey == "user/Second bank/Renamed", "rename and move"); second->presets.rescan(); f = {}; f.source = F::Favourites; check (second->presets.find (f).size() == 2, "favourites survive a restart and a rename");
+        juce::String copy; pm.duplicate (*pm.get ("user/Second bank/Renamed"), &copy); check (copy == "user/Second bank/Renamed copy", "duplicate"); const auto bankFile = dir.getChildFile ("Second bank.qexbank"); check (pm.exportBank ("Second bank", bankFile).isEmpty(), "export a bank"); int n = 0; pm.importFiles ({ bankFile }, {}, n); check (n == 2 && pm.get ("user/Second bank 2/Renamed") != nullptr, "import it again beside the first");
+        const auto junk = dir.getChildFile ("junk.qexpatch"); junk.replaceWithText ("<QEX"); check (pm.importFiles ({ junk }, {}, n).isNotEmpty() && n == 0, "a damaged file is refused"); { const juce::String evil ("<QEX><PARAM id=\"v1_a_level\" value=\"1\"/></QEX>"); juce::ZipFile::Builder z; z.addEntry (std::make_unique<juce::MemoryInputStream> (evil.toRawUTF8(), evil.getNumBytesAsUTF8(), true), 1, "../../evil.qexpatch", juce::Time()); const auto zf = dir.getChildFile ("evil.qexbank"); { juce::FileOutputStream o (zf); z.writeToStream (o, nullptr); } pm.importFiles ({ zf }, {}, n); check (n == 1 && ! dir.getChildFile ("evil.qexpatch").exists() && ! dir.getParentDirectory().getChildFile ("evil.qexpatch").exists(), "a bank cannot write outside its folder"); }
+        const auto bpm = valueOf (qe::GP::gBpm); turn (qe::GP::gBpm, 77); turn (qe::GP::gQuality, 0); pm.load (*pm.get ("user/Second bank/Renamed")); check (std::abs (valueOf (qe::GP::gBpm) - 77) < 0.1f && valueOf (qe::GP::gQuality) == 0, "tempo and quality stay when a preset is loaded"); turn (qe::GP::gBpm, bpm); turn (qe::GP::gQuality, 1);
+        pm.load (pm.all()[3]); pm.load (pm.all()[4]); proc.undoRandomize(); check (proc.patchName == pm.all()[3].name, "previous sound"); const auto start = juce::Time::getMillisecondCounterHiRes(); for (int i = 0; i < 30; ++i) pm.load (pm.all()[(size_t) i * 10]); std::printf ("  loading a preset takes %.1f ms\n", (juce::Time::getMillisecondCounterHiRes() - start) / 30);
+        dir.deleteRecursively(); pm.rescan(); proc.loadStarterPatch (0); proc.presetKey = {}; editor.getPanel().showPage (0);
+    }
+
     // Checks that need running timers: all inside the one dispatch loop a program can have.
     struct Steps final : juce::Timer
     {
@@ -158,7 +181,7 @@ int main (int argc, char** argv)
     steps.startTimer (50);
     juce::MessageManager::getInstance()->runDispatchLoop();
     if (argc > 1)
-        for (int pg : { 0, 1, 2, 3, 4, 5, 6 })
+        for (int pg : { 0, 1, 2, 3, 4, 5, 6, 7 })
         {
             editor.getPanel().showPage (pg);
             if (pg == 1) { proc.loadStarterPatch (11); run (proc, 1.0, { 45, 52, 57, 64 }); page.refresh(); page.select (0); }
@@ -167,22 +190,24 @@ int main (int argc, char** argv)
             if (pg == 4) { proc.loadStarterPatch (24); run (proc, 1.5, { 60, 67 }); editor.getPanel().voicePage().refresh(); }
             if (pg == 0) { proc.learnMode = true; proc.armMidi ({ qe::VP::fCut, 1 }); }
             if (pg == 1) proc.cancelMidiLearn();
+            if (pg == 7) { auto& b = editor.getPanel().presetPage(); proc.presets.setFavourite (proc.presets.all()[80], true); proc.presets.setFavourite (proc.presets.all()[77], true); PresetManager::Filter f; f.category = "Cinematic"; b.setFilter (f); b.select ("factory/Brass Citadel", true); editor.getPanel().refreshNow(); }
             if (pg == 6) { proc.loadStarterPatch (0); auto& wp = editor.getPanel().wavePage(); wp.start (0); wp.useInOscillator(); run (proc, 0.5, { 48 }); wp.refresh(); }
             if (pg == 5) { proc.loadStarterPatch (24); proc.lockedParts = 0x84; run (proc, 1.0, { 60 }); editor.getPanel().performPage().refresh(); }
             editor.setSize (1200, 850);
             const auto img = editor.createComponentSnapshot (editor.getLocalBounds());
-            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 6 ? "wavetable.png" : pg == 5 ? "perform.png" : pg == 4 ? "voice.png" : pg == 3 ? "effects.png" : pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
+            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 7 ? "presets.png" : pg == 6 ? "wavetable.png" : pg == 5 ? "perform.png" : pg == 4 ? "voice.png" : pg == 3 ? "effects.png" : pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
             out.deleteFile(); juce::FileOutputStream s (out); juce::PNGImageFormat().writeImageToStream (img, s);
         }
     if (argc > 1)
         for (int scale : { 75, 100, 150 })
-        for (int pg : { 0, 1, 2, 3, 4, 5, 6 })
+        for (int pg : { 0, 1, 2, 3, 4, 5, 6, 7 })
         {
             editor.getPanel().showPage (pg); editor.setSize (1200 * scale / 100, 850 * scale / 100);
             const auto img = editor.createComponentSnapshot (editor.getLocalBounds());
             const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile ("panel-" + juce::String (scale) + "-" + juce::String (pg) + ".png");
             out.deleteFile(); juce::FileOutputStream s (out); juce::PNGImageFormat().writeImageToStream (img, s);
         }
+    presetDir.deleteRecursively();
     std::printf (failures ? "\n%d checks FAILED\n" : "\nall panel checks passed\n", failures);
     return failures ? 1 : 0;
 }

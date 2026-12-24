@@ -3,6 +3,60 @@
 Newest phase first. The limits and "not tested" lists of older phases still apply
 unless a newer phase says otherwise.
 
+# Phase 8: presets and browser (version 0.8.0)
+
+24 December 2026. Developed and tested on Linux x64; the automatic build is Windows only.
+
+## Completed
+
+- **300 factory presets** in the ten categories and numbers of the specification. Of
+  these, 27 are the starter patches of earlier phases; 273 are new. Every preset has its own
+  recipe in `Source/Presets/Factory/*.inc`.
+- **Preset browser:** search, categories with counts, banks, tags, favourites, previous and
+  next in the top line, a way back to the previous sound
+- **User presets:** save, load, rename, delete (to the trash), duplicate, move between
+  banks, import and export of single presets and whole banks, category, tags and notes.
+  They are files in `Documents/Queen Elmyra Expanded/Presets/<bank>`.
+- Presets hold the complete sound, with tuning, custom scale and wavetable. Quality, tempo,
+  clock, MPE and Play belong to the instrument and stay when a preset is loaded.
+- `qex_presets` measures all presets, sets their loudness and finds presets that sound alike.
+
+## Test results
+
+| Test | Result |
+|---|---|
+| All DSP checks | 9,575 passed, 0 failed |
+| 300 presets played for five seconds each | all audible, below full scale, no offset, no error in a recipe |
+| Similarity of all 44,850 pairs | closest pair 1.08 (limit 1.0), typical 5.6; eleven presets that were too close were rewritten |
+| Every seventh factory preset exported and opened in another instance | same parameters, cables, sequences and order |
+| Manager | 20 checks on files, names, banks, favourites, damaged and hostile files |
+| Loading a preset | about 0.4 ms here |
+
+## Decisions
+
+- Factory presets are recipes in the program, not files, so they cannot be lost or changed.
+  Duplicate one to make it your own.
+- Similarity compares average spectrum, movement, envelope and stereo width over the same
+  notes. It is a distance on a scale of this project's own, not a judgement of quality.
+- Loudness is balanced by measurement. Percussive presets are limited by their peak and are
+  therefore softer on average.
+
+## Known limits
+
+- **Nobody has listened to the presets.** They were designed from the engine's known
+  behaviour and measured. Expect some that need retouching by ear.
+- Sequenced and generative presets need Play or a running host. The list marks them "Play".
+- User presets are read again when the browser opens after a change made by the plugin; files
+  copied into the folder by hand appear after Show folder or a restart.
+- Loading a factory preset with its own tuning replaces the tuning; presets without one
+  return to 12-TET.
+
+## New and modified files
+
+New: `Source/Presets/{FactoryPresets,PresetManager}.*`, `Source/Presets/Factory/*`,
+`Source/GUI/PresetPage.*`, `Tools/PresetCheck.cpp`. Modified: `PluginProcessor.*`,
+`PluginEditor.*`, `Look.h`, `PanelCheck.cpp`, `CMakeLists.txt`.
+
 # Phase 7: wavetable editor, MIDI Learn and interface polish (version 0.7.0)
 
 24 December 2026. Developed and tested on Linux x64. The automatic GitHub build is now

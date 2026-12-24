@@ -32,6 +32,9 @@ public:
         setColour (juce::PopupMenu::highlightedTextColourId, bone);
         setColour (juce::TextButton::buttonColourId, steel.brighter (0.08f));
         setColour (juce::TextButton::textColourOffId, bone);
+        setColour (juce::ListBox::backgroundColourId, recess); setColour (juce::ListBox::outlineColourId, groove);
+        setColour (juce::TextEditor::backgroundColourId, recess); setColour (juce::TextEditor::outlineColourId, groove); setColour (juce::TextEditor::focusedOutlineColourId, bone); setColour (juce::TextEditor::textColourId, bone); setColour (juce::TextEditor::highlightColourId, bamboo.withAlpha (0.5f)); setColour (juce::TextEditor::highlightedTextColourId, bone); setColour (juce::CaretComponent::caretColourId, amber);
+        setColour (juce::ScrollBar::thumbColourId, groove.brighter (0.25f)); setColour (juce::Label::textWhenEditingColourId, bone);
         setColour (juce::TooltipWindow::backgroundColourId, recess);
         setColour (juce::TooltipWindow::textColourId, bone);
         setColour (juce::TooltipWindow::outlineColourId, groove);

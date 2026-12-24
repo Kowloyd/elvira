@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(QEX_PRODUCT_NAME "Queen Elmyra Expanded" CACHE STRING "Name shown by hosts")
 set(QEX_COMPANY_NAME "Independent" CACHE STRING "Manufacturer shown by hosts")
 
-project(QueenElmyraExpanded VERSION 0.7.0 LANGUAGES C CXX)
+project(QueenElmyraExpanded VERSION 0.8.0 LANGUAGES C CXX)
 
 option(QEX_BUILD_PLUGIN "Build VST3 / AU / Standalone (needs JUCE)" ON)
 option(QEX_BUILD_TESTS  "Build the DSP tests and tools" ON)
@@ -29,7 +29,8 @@ add_library(qex_dsp STATIC
     Source/Performance/Randomizer.cpp
     Source/Oscillators/WavetableEditing.cpp
     Source/Voices/Voice.cpp
-    Source/Presets/StarterPatches.cpp)
+    Source/Presets/StarterPatches.cpp
+    Source/Presets/FactoryPresets.cpp)
 target_include_directories(qex_dsp PUBLIC Source)
 set_target_properties(qex_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
@@ -46,10 +47,16 @@ if(QEX_BUILD_TESTS)
         add_test(NAME dsp_${part} COMMAND qex_tests --part ${part} 4)
     endforeach()
 
+    add_executable(qex_presets Tools/PresetCheck.cpp)
+    find_package(Threads REQUIRED)
+    target_link_libraries(qex_presets PRIVATE qex_dsp Threads::Threads)
+    add_test(NAME presets COMMAND qex_presets)
+
     add_executable(qex_render Tools/RenderDemo.cpp)
     target_link_libraries(qex_render PRIVATE qex_dsp)
     if(MSVC)   # several 0.7 MB engines live on the stack; the Windows default is 1 MB
         target_link_options(qex_tests PRIVATE /STACK:33554432)
+        target_link_options(qex_presets PRIVATE /STACK:33554432)
         target_link_options(qex_render PRIVATE /STACK:33554432)
     endif()
 endif()
@@ -92,7 +99,9 @@ if(QEX_BUILD_PLUGIN)
         Source/GUI/FxPage.cpp
         Source/GUI/VoicePage.cpp
         Source/GUI/PerformPage.cpp
-        Source/GUI/WavePage.cpp)
+        Source/GUI/WavePage.cpp
+        Source/GUI/PresetPage.cpp
+        Source/Presets/PresetManager.cpp)
 
     set(QEX_JUCE_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
     if(UNIX AND NOT APPLE)

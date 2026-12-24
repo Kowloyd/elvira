@@ -1,8 +1,9 @@
 # Queen Elmyra Expanded
 
 Eight-voice, 24-oscillator experimental synthesizer. C++20, JUCE 9, CMake.
-Version 0.7.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing),
-5 (effects), 6 (drones, play modes, morph, randomize) and 7 (interface, wavetable editor) of 10.
+Version 0.8.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing),
+5 (effects), 6 (drones, play modes, morph, randomize),
+7 (interface, wavetable editor) and 8 (presets) of 10.
 
 - `docs/IMPLEMENTATION_PLAN.md`: architecture, risks and all ten phases
 - `docs/PHASE_REPORT.md`: what works, what was tested, what remains
@@ -70,6 +71,7 @@ ctest --test-dir build -C Release --output-on-failure --parallel 4
 | Test | Checks |
 |---|---|
 | `dsp_1` to `dsp_4` | The engine: about 9600 checks at all six sample rates, plus CPU load |
+| `presets` | All 300 factory presets: audible, safe, equally loud, different from one another |
 | `panel` | Every parameter has one working control; linked editing; patch files |
 | `vst3_host` | Loads the finished VST3 as a DAW does: sound, state, mono/stereo, 32/64-bit |
 
@@ -88,6 +90,15 @@ To build only the engine and its tests, without JUCE: `-DQEX_BUILD_PLUGIN=OFF`.
 - Point at a knob to see its value. Double-click to reset it.
 - **Serial** and **Hybrid** routing: each oscillator's Level sets how hard it
   drives the next one.
+
+### Presets
+
+- Click the preset's name in the top line to open the browser. A click on a preset loads it;
+  the arrow keys and **<** **>** step through the list you see.
+- Presets marked **Play** contain sequences: switch **Play** on or start the host.
+- **Save as new** keeps the present sound with all settings, in the bank you type or choose.
+- **Previous sound** brings back what you had before the last load.
+- Your presets are in `Documents/Queen Elmyra Expanded/Presets`.
 
 ### Modulation page
 
