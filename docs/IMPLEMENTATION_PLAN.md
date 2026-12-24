@@ -102,7 +102,7 @@ Target: 8 voices with effects under 40 % of one modern core at 48 kHz, NORMAL.
 | 7 Interface | Final hardware-inspired design, patchbay, wavetable editor, 75-150 % | Every control bound to a parameter; screenshots at each scale | done |
 | 8 Presets | 300 presets, browser, banks, tags | Silence, level and similarity checks, then listening | done |
 | 9 Optimization | Profiling, SIMD, long stress runs | CPU target met; 8-hour run without error | done |
-| 10 Release | All platforms, pluginval, auval, host tests, installers | All validators pass on real machines | planned |
+| 10 Release | All platforms, pluginval, auval, host tests, installers | All validators pass on real machines | done for Windows |
 
 Some items have been moved earlier because the engine cannot work without them:
 oversampling and quality modes (P9 to P2) and Mono and Unison modes (P6 to P1).

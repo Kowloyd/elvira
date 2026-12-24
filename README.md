@@ -1,11 +1,10 @@
 # Queen Elmyra Expanded
 
 Eight-voice, 24-oscillator experimental synthesizer. C++20, JUCE 9, CMake.
-Version 0.9.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing),
-5 (effects), 6 (drones, play modes, morph, randomize),
-7 (interface, wavetable editor), 8 (presets) and 9 (optimization) of 10.
+Version 1.0.0 for Windows. Manual: `docs/Uputstvo.pdf`.
 
 - `docs/IMPLEMENTATION_PLAN.md`: architecture, risks and all ten phases
+- `Installer/`: the Windows installer and its test
 - `docs/PHASE_REPORT.md`: what works, what was tested, what remains
 
 ## Build
@@ -51,7 +50,10 @@ Download the results from the run's "Artifacts" section.
 
 ## Install
 
-The results are in `build/QueenElmyraExpanded_artefacts/Release/`.
+On Windows, use the installer: open the newest run under **Actions** on GitHub and download
+`QueenElmyraExpanded-Installer`. To build it yourself: `iscc Installer\setup.iss` (Inno Setup 6).
+
+Without the installer: the results are in `build/QueenElmyraExpanded_artefacts/Release/`.
 
 | System | VST3 | AU |
 |---|---|---|

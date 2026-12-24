@@ -3,6 +3,38 @@
 Newest phase first. The limits and "not tested" lists of older phases still apply
 unless a newer phase says otherwise.
 
+# Phase 10: Windows release (version 1.0.0)
+
+24 December 2026. The release is for Windows x64 only, for the owner's personal use.
+
+## Completed
+
+- **Installer** for the VST3 plugin and the standalone application, in the owner's
+  language. It needs no Visual C++ package. Uninstalling leaves the user's presets alone.
+- **Manual** with pictures: `docs/Uputstvo.pdf`, also installed with the program
+- **Application icon**, drawn for this project
+- **Official validators** in the automatic build. They test the plugin where the installer
+  has put it.
+
+## Test results
+
+| Test | Result |
+|---|---|
+| Steinberg VST3 validator, standard | 47 passed, 0 failed |
+| Steinberg VST3 validator, extensive | 537 passed, 0 failed |
+| pluginval, strictness 10 of 10 | passed |
+| Install, host check, start the application, install again, remove | passed on Windows |
+| Own tests | all 8 groups passed on Windows |
+
+The validator found one mistake: the plugin's only program had no name. It is corrected.
+
+## Not done
+
+- macOS and AU, Linux packages: left out at the owner's request. The code still builds
+  there; one line each in `build.yml` switches them on.
+- The installer is not digitally signed, so Windows shows a warning.
+- No test in a real DAW, with real MIDI hardware, or by ear.
+
 # Phase 9: optimization and endurance (version 0.9.0)
 
 24 December 2026. Developed and tested on Linux x64; the automatic build is Windows only.
