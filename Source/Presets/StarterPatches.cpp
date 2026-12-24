@@ -1,0 +1,85 @@
+#include "StarterPatches.h"
+
+namespace qe
+{
+int findVoiceParam (const std::string& id)  { for (int i = 0; i < VP::count; ++i) if (id == voiceParams[(size_t) i].id) return i; return -1; }
+int findGlobalParam (const std::string& id) { for (int i = 0; i < GP::count; ++i) if (id == globalParams[(size_t) i].id) return i; return -1; }
+
+void applyPatch (const Patch& p, ParamSnapshot& s)
+{
+    s.reset();
+    for (auto& x : p.voice)  if (const int i = findVoiceParam (x.id); i >= 0) s.setAllVoices (i, x.value);
+    for (auto& x : p.global) if (const int i = findGlobalParam (x.id); i >= 0) s.global[(size_t) i] = x.value;
+    for (size_t v = 0; v < p.perVoice.size() && v < kNumVoices; ++v)
+        if (const int i = findVoiceParam (p.perVoice[v][0].id); i >= 0) s.voice[v][(size_t) i] = p.perVoice[v][0].value;
+}
+
+ModPatch patchWiring (const Patch& p)
+{
+    ModPatch m;
+    size_t i = 0;
+    for (auto& w : p.wires)
+    {
+        auto& c = m.slots[i++];
+        c.on = true; c.source = w.source; c.dest = ModDst::fromId (w.dest); c.amount = w.amount; c.sourceVoice = w.from; c.targetVoice = w.to; c.slew = w.slew;
+    }
+    return m;
+}
+
+const std::vector<Patch>& starterPatches()
+{
+    static const std::vector<Patch> bank {
+        { "Init", {}, {}, {} },
+        { "Rust Choir",
+          { { "a_wave", 6 }, { "a_table", 1 }, { "a_wtpos", 0.1 }, { "a_level", 0.6 }, { "c_type", 3 }, { "c_level", 0.55 }, { "c_s_tilt", 0.55 }, { "c_s_blur", 0.55 }, { "c_s_peak", 0.35 },
+            { "f_type", 1 }, { "f_cutoff", 3200 }, { "f_reso", 0.2 }, { "ae_attack", 1.4 }, { "ae_release", 3 }, { "ae_sustain", 1 },
+            { "me_dest", 3 }, { "me_attack", 5 }, { "me_decay", 9 }, { "me_amount", 0.8 }, { "me_sustain", 0.3 } }, { { "g_volume", 1 } },
+          { { { { "a_fine", -7 } } }, { { { "a_fine", 6 } } }, { { { "a_fine", -3 } } }, { { { "a_fine", 9 } } }, { { { "a_fine", -9 } } }, { { { "a_fine", 3 } } }, { { { "a_fine", -5 } } }, { { { "a_fine", 7 } } } } },
+        { "Iron Bell",
+          { { "a_level", 0 }, { "c_type", 0 }, { "c_level", 0.95 }, { "c_r_decay", 9 }, { "c_r_damp", 0.35 }, { "c_r_material", 1 }, { "c_r_inharm", 0.3 },
+            { "ae_attack", 0.001 }, { "ae_sustain", 1 }, { "ae_release", 4 }, { "f_cutoff", 14000 } }, { { "g_volume", -2 } }, {} },
+        { "Cable Growl",
+          { { "a_wave", 2 }, { "a_oct", -1 }, { "b_mode", 0 }, { "b_ratio", 0.5 }, { "b_amount", 0.35 }, { "b_depth", 0.8 }, { "b_rate", 5.5 }, { "f_type", 8 }, { "f_cutoff", 420 }, { "f_reso", 0.62 }, { "f_drive", 0.45 }, { "f_sat", 0.5 },
+            { "f_env", 3.2 }, { "fe_decay", 0.7 }, { "fe_sustain", 0.25 }, { "v_glidemode", 1 }, { "v_glide", 0.07 } }, { { "g_mode", 1 }, { "g_wheel_b", 0.6 }, { "g_volume", 2 } }, {} },
+        { "Sync Blade",
+          { { "a_wave", 2 }, { "b_mode", 4 }, { "b_amount", 0.15 }, { "me_dest", 1 }, { "me_amount", 0.75 }, { "me_attack", 0.4 }, { "me_decay", 1.6 }, { "me_sustain", 0.1 }, { "f_type", 1 }, { "f_cutoff", 7500 }, { "ae_release", 0.4 } },
+          { { "g_mode", 2 }, { "g_poly", 4 }, { "g_unidetune", 14 }, { "g_volume", 1 } }, {} },
+        { "Glass Dust",
+          { { "a_level", 0 }, { "c_type", 2 }, { "c_level", 0.9 }, { "c_g_source", 0 }, { "c_g_size", 130 }, { "c_g_density", 34 }, { "c_g_random", 0.75 }, { "c_g_spread", 1 }, { "c_g_pitch", 12 }, { "c_g_env", 2 },
+            { "ae_attack", 0.5 }, { "ae_release", 2.5 }, { "ae_sustain", 1 } }, { { "g_volume", 3 } }, {} },
+        { "Folded Organ",
+          { { "a_wave", 8 }, { "a_harm", 0.12 }, { "a_level", 0.65 }, { "b_wave", 0 }, { "b_level", 0.45 }, { "b_oct", -1 }, { "me_dest", 5 }, { "me_amount", 0.4 }, { "me_attack", 0.02 }, { "me_decay", 1.8 }, { "me_sustain", 0.15 },
+            { "f_type", 9 }, { "f_cutoff", 6500 }, { "ae_release", 0.5 } }, { { "g_volume", -3 } }, {} },
+        { "Broken Radio",
+          { { "a_wave", 0 }, { "a_level", 0.5 }, { "c_type", 1 }, { "c_noise", 3 }, { "c_level", 0.35 }, { "b_mode", 5 }, { "b_amount", 0.6 }, { "b_ratio", 1.41 }, { "b_depth", 0.9 }, { "b_rate", 0.7 }, { "f_type", 4 }, { "f_cutoff", 1500 }, { "f_reso", 0.4 }, { "f_drive", 0.5 }, { "f_stereo", 0.3 },
+            { "ae_attack", 0.05 }, { "ae_sustain", 1 } }, { { "g_volume", 3 } }, {} },
+        { "Comb Pluck",
+          { { "a_level", 0 }, { "c_type", 1 }, { "c_noise", 1 }, { "c_level", 1 }, { "f_type", 6 }, { "f_cutoff", 261.6256 }, { "f_key", 1 }, { "f_reso", 0.97 }, { "f_morph", 0.55 },
+            { "ae_attack", 0.001 }, { "ae_decay", 2.6 }, { "ae_mode", 1 }, { "ae_release", 0.8 }, { "ae_vel", 0.4 } }, { { "g_volume", 3 } }, {} },
+        { "Queen's Drone",
+          { { "a_wave", 6 }, { "a_table", 2 }, { "a_oct", -1 }, { "a_level", 0.45 }, { "b_level", 0.35 }, { "b_wave", 1 }, { "b_mode", 6 }, { "b_amount", 0.35 }, { "b_ratio", 0.501 }, { "b_depth", 0.8 }, { "b_rate", 0.09 },
+            { "c_type", 4 }, { "c_level", 0.3 }, { "c_f_amount", 0.55 }, { "c_f_tone", 0.35 }, { "osc_route", 3 }, { "f_type", 8 }, { "f_cutoff", 900 }, { "f_reso", 0.45 }, { "f_env", 2 }, { "fe_attack", 6 }, { "fe_decay", 8 }, { "fe_sustain", 0.4 }, { "f_drive", 0.3 }, { "f_stereo", 0.25 },
+            { "ae_attack", 2.5 }, { "ae_release", 5 }, { "ae_sustain", 1 } }, { { "g_volume", 2 } },
+          { { { { "a_detune", -0.4 } } }, { { { "a_detune", 0.3 } } }, { { { "a_detune", -0.2 } } }, { { { "a_detune", 0.5 } } }, { { { "a_detune", -0.6 } } }, { { { "a_detune", 0.2 } } }, { { { "a_detune", -0.3 } } }, { { { "a_detune", 0.6 } } } } },
+        // Phase 3: patches built around the modulation matrix
+        { "Tidal Engine",
+          { { "a_wave", 6 }, { "a_table", 0 }, { "a_level", 0.6 }, { "b_level", 0.4 }, { "b_wave", 1 }, { "b_oct", -1 }, { "f_type", 8 }, { "f_cutoff", 420 }, { "f_reso", 0.5 }, { "f_drive", 0.2 },
+            { "ae_attack", 1.2 }, { "ae_release", 3 }, { "ae_sustain", 1 }, { "l1_rate", 0.13 }, { "l1_wave", 1 }, { "l2_wave", 8 }, { "l2_rate", 0.7 } }, { { "g_volume", 0 }, { "g_l1_rate", 0.07 } }, {},
+          { { ModSrc::Lfo1, "a_wtpos", 0.4 }, { ModSrc::Lfo1, "f_cutoff", 0.13 }, { ModSrc::Lfo2, "a_fine", 0.05 }, { ModSrc::GLfo1, "v_pan", 0.35 }, { ModSrc::NoteRandom, "l1_rate", 0.12 }, { ModSrc::GLfo1, "f_reso", 0.2 }, { ModSrc::ModWheel, "f_cutoff", 0.3 } } },
+        { "Eight Conspirators",
+          { { "a_wave", 0 }, { "a_level", 0.75 }, { "c_type", 3 }, { "c_level", 0.3 }, { "c_s_blur", 0.6 }, { "ae_attack", 2 }, { "ae_release", 4 }, { "ae_sustain", 1 }, { "f_cutoff", 6000 }, { "l1_wave", 8 }, { "l1_rate", 0.3 } }, { { "g_volume", 0 } }, {},
+          { { ModSrc::OscA, "a_phase", 0.35, 1, 2 }, { ModSrc::OscA, "a_phase", 0.3, 2, 3 }, { ModSrc::OscA, "a_phase", 0.3, 3, 4 }, { ModSrc::OscA, "a_phase", 0.25, 4, 1 }, { ModSrc::OscA, "a_phase", 0.25, 5, 6 }, { ModSrc::OscA, "a_phase", 0.25, 6, 7 }, { ModSrc::OscA, "a_phase", 0.25, 7, 8 }, { ModSrc::OscA, "a_phase", 0.25, 8, 5 },
+            { ModSrc::Lfo1, "v_level", 0.3 }, { ModSrc::Lfo1, "c_s_peak", 0.6 }, { ModSrc::Lfo1, "v_pan", 0.4 } } },
+        { "Sample & Scold",
+          { { "a_wave", 8 }, { "a_harm", 0.25 }, { "b_mode", 0 }, { "b_ratio", 2 }, { "f_type", 1 }, { "f_cutoff", 900 }, { "f_reso", 0.75 }, { "ae_release", 0.3 }, { "ae_sustain", 0.9 }, { "sh_rate", 7.5 }, { "l1_wave", 5 }, { "l1_sync", 1 }, { "l1_div", 15 }, { "l1_width", 0.4 }, { "l1_uni", 1 } }, { { "g_volume", -2 } }, {},
+          { { ModSrc::SampleHold, "f_cutoff", 0.17 }, { ModSrc::SampleHold, "b_amount", 0.45 }, { ModSrc::SampleHold, "v_pan", 0.3 }, { ModSrc::Lfo1, "v_level", -0.7, 0, 0, 0.004 }, { ModSrc::Velocity, "a_harm", 0.4 } } },
+        { "Breathing Metal",
+          { { "a_level", 0 }, { "c_type", 0 }, { "c_level", 0.9 }, { "c_r_excite", 0.8 }, { "c_r_decay", 4 }, { "c_r_material", 0.7 }, { "ae_attack", 1.5 }, { "ae_release", 4 }, { "ae_sustain", 1 }, { "l1_wave", 8 }, { "l1_rate", 0.25 }, { "l2_rate", 0.11 }, { "rnd_rate", 1.3 }, { "rnd_smooth", 1 } }, { { "g_volume", 1 } }, {},
+          { { ModSrc::Lfo1, "c_r_inharm", 0.6 }, { ModSrc::Lfo2, "c_r_material", 0.35 }, { ModSrc::Random, "c_level", 0.5 }, { ModSrc::Random, "c_r_damp", 0.4 }, { ModSrc::NoteRandom, "v_pan", 0.4 } } },
+        { "Chain Reaction",
+          { { "a_wave", 2 }, { "a_level", 0.55 }, { "f_type", 1 }, { "f_cutoff", 500 }, { "f_reso", 0.45 }, { "ae_attack", 0.02 }, { "ae_sustain", 1 }, { "ae_release", 1.2 }, { "l1_wave", 3 }, { "l1_sync", 1 }, { "l1_div", 12 }, { "l1_uni", 1 }, { "l2_sync", 1 }, { "l2_div", 4 }, { "l2_wave", 7 } }, { { "g_volume", -2 } }, {},
+          { { ModSrc::Lfo1, "f_cutoff", 0.32, 1, 2 }, { ModSrc::Lfo1, "f_cutoff", 0.32, 2, 1 }, { ModSrc::Lfo1, "l1_rate", 0.05, 1, 3 }, { ModSrc::Lfo1, "f_cutoff", 0.3, 3, 4 }, { ModSrc::Lfo1, "f_cutoff", 0.3, 4, 3 }, { ModSrc::Lfo1, "v_level", 0.3 }, { ModSrc::Lfo2, "f_reso", 0.3 }, { ModSrc::Follower, "v_pan", 0.4, 1, 3 }, { ModSrc::Follower, "v_pan", -0.4, 1, 2 } } },
+    };
+    return bank;
+}
+} // namespace qe

@@ -1,0 +1,48 @@
+# Builds and tests on all target systems. Finished plugins appear under
+# "Artifacts" on the run's page. Binaries are not signed.
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS-universal, os: macos-latest, args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0' }
+          - { name: Windows-x64, os: windows-latest, args: '-A x64' }
+          - { name: Linux-x64, os: ubuntu-latest, args: '' }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev xvfb
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.args }}
+      - run: cmake --build build --config Release --parallel 3
+      - name: Tests
+        if: runner.os != 'Linux'
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ctest --test-dir build -C Release --output-on-failure
+      - name: Audio Unit validation
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/QueenElmyraExpanded_artefacts/Release/AU/*.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumu Qelx Qexi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QueenElmyraExpanded-${{ matrix.name }}
+          path: |
+            build/QueenElmyraExpanded_artefacts/Release/VST3
+            build/QueenElmyraExpanded_artefacts/Release/AU
+            build/QueenElmyraExpanded_artefacts/Release/Standalone

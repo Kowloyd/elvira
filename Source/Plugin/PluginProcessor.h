@@ -1,0 +1,97 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "Core/SynthEngine.h"
+
+class QexProcessor final : public juce::AudioProcessor
+{
+public:
+    QexProcessor();
+    ~QexProcessor() override;
+
+    void prepareToPlay (double, int) override;
+    void releaseResources() override {}
+    void reset() override { resetRequested = true; }
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlock (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
+    bool supportsDoublePrecisionProcessing() const override { return true; }
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool supportsMPE() const override { return true; }
+    double getTailLengthSeconds() const override { return 30.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    // Interface side (message thread)
+    juce::RangedAudioParameter* voiceParam (int voice, int index) const { return voicePtr[(size_t) voice][(size_t) index]; }
+    juce::RangedAudioParameter* globalParam (int index) const { return globalPtr[(size_t) index]; }
+    void loadStarterPatch (int index);
+    void copyVoiceToAll (int voice);
+    juce::String loadUserWavetable (const juce::File&);   // returns an error text, or empty
+    bool savePatchFile (const juce::File&);
+    bool loadPatchFile (const juce::File&);
+    double voiceMeter (int v) const { return engine.voiceMeter (v); }
+
+    // Modulation patch. Edit the copy, then call commitModulation().
+    qe::ModPatch mods;
+    void commitModulation (bool tellHost = true);
+    int modVersion = 0;   // counts changes, so views know when to refresh
+    const qe::SynthEngine& live() const { return engine; }
+    void setViewedVoice (int v) { engine.viewedVoice = v; }
+    juce::String patchName { "Init" };
+    juce::String wavetableName;
+
+    // Recent mono output for the interface's scope, written by the audio thread.
+    static constexpr int scopeSize = 2048;
+    std::array<std::atomic<float>, scopeSize> scope {};
+    std::atomic<int> scopePos { 0 };
+
+    juce::MidiKeyboardState keyboardState;
+
+private:
+    template <typename T> void render (juce::AudioBuffer<T>&, juce::MidiBuffer&);
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    static juce::String voiceId (int voice, int index) { return "v" + juce::String (voice + 1) + "_" + qe::voiceParams[(size_t) index].id; }
+    void setUserFrames (std::vector<float> samples, int frameSize);
+    juce::ValueTree createState();
+    void applyState (const juce::ValueTree&);
+    juce::ValueTree modsToTree() const;
+    void modsFromTree (const juce::ValueTree&);
+
+    qe::SynthEngine engine;
+    juce::AudioProcessorValueTreeState apvts;
+    std::array<std::array<juce::RangedAudioParameter*, qe::VP::count>, qe::kNumVoices> voicePtr {};
+    std::array<juce::RangedAudioParameter*, qe::GP::count> globalPtr {};
+    std::array<std::array<std::atomic<float>*, qe::VP::count>, qe::kNumVoices> voiceRaw {};
+    std::array<std::atomic<float>*, qe::GP::count> globalRaw {};
+
+    std::vector<double> scratchL, scratchR;
+    std::vector<qe::Event> events;
+    std::atomic<bool> resetRequested { false };
+    int reportedLatency = -1;
+
+    struct LatencyUpdate final : juce::AsyncUpdater
+    {
+        explicit LatencyUpdate (QexProcessor& p) : owner (p) {}
+        void handleAsyncUpdate() override { owner.setLatencySamples (value.load()); }
+        QexProcessor& owner; std::atomic<int> value { 0 };
+    } latencyUpdate { *this };
+
+    // The table in use, plus replaced ones kept until the audio thread has moved on.
+    struct Retired { std::shared_ptr<qe::Wavetable> table; unsigned atBlock; };
+    std::shared_ptr<qe::Wavetable> userTable;
+    std::vector<Retired> retired;
+    std::vector<float> userSamples;
+    int userFrameSize = 2048;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (QexProcessor)
+};

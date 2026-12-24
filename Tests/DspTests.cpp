@@ -1,0 +1,770 @@
+// Self-contained DSP tests: no JUCE, no test framework.
+// Run with no arguments for all tests, or with part of a test name to filter.
+#include "Core/SynthEngine.h"
+#include "Presets/StarterPatches.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <new>
+
+using namespace qe;
+
+#if defined(__GNUC__) && ! defined(__clang__)
+ #pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+
+// Counts heap use, to prove that audio processing never allocates.
+static std::atomic<long> gAllocs { 0 };
+void* operator new (std::size_t n) { ++gAllocs; if (void* p = std::malloc (n ? n : 1)) return p; throw std::bad_alloc(); }
+void operator delete (void* p) noexcept { std::free (p); }
+void operator delete (void* p, std::size_t) noexcept { std::free (p); }
+
+static int gChecks = 0, gFailed = 0;
+static const char* gTest = "";
+#define CHECK(cond, ...) do { ++gChecks; if (! (cond)) { ++gFailed; std::printf ("  FAIL %s:%d [%s] ", gTest, __LINE__, #cond); std::printf (__VA_ARGS__); std::printf ("\n"); } } while (0)
+
+static const double kRates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
+
+struct Audio
+{
+    std::vector<double> l, r;
+    double peak (size_t from = 0) const { double p = 0; for (size_t i = from; i < l.size(); ++i) p = std::max ({ p, std::abs (l[i]), std::abs (r[i]) }); return p; }
+    double rms (size_t from = 0, size_t to = 0) const { if (! to) to = l.size(); double s = 0; for (size_t i = from; i < to; ++i) s += l[i] * l[i]; return std::sqrt (s / (double) std::max<size_t> (1, to - from)); }
+    bool finite() const { for (size_t i = 0; i < l.size(); ++i) if (! std::isfinite (l[i]) || ! std::isfinite (r[i])) return false; return true; }
+};
+
+static Audio render (SynthEngine& e, double seconds, double fs, std::vector<Event> ev = {}, int block = 256)
+{
+    Audio a; const size_t n = (size_t) (seconds * fs);
+    a.l.resize (n); a.r.resize (n);
+    size_t k = 0;
+    std::vector<Event> now; now.reserve (ev.size() + 1);
+    for (size_t p = 0; p < n; p += (size_t) block)
+    {
+        const int m = (int) std::min<size_t> ((size_t) block, n - p);
+        now.clear();
+        while (k < ev.size() && ev[k].offset < (int) p + m) { auto x = ev[k++]; x.offset -= (int) p; now.push_back (x); }
+        e.process (a.l.data() + p, a.r.data() + p, m, now.data(), (int) now.size());
+    }
+    return a;
+}
+
+static Event on (int note, double t = 0, double fs = 48000, double vel = 1, int ch = 0) { return { Event::NoteOn, (int) (t * fs), ch, note, vel }; }
+static Event off (int note, double t, double fs = 48000, int ch = 0) { return { Event::NoteOff, (int) (t * fs), ch, note, 0 }; }
+
+// Plain sine through an open filter: the basis for measurements.
+static void sinePatch (ParamSnapshot& p)
+{
+    p.reset();
+    p.setAllVoices (VP::aWave, 0); p.setAllVoices (VP::aRand, 0); p.setAllVoices (VP::aeSustain, 1);
+    p.setAllVoices (VP::aeAttack, 0.001); p.setAllVoices (VP::aeVel, 0); p.setAllVoices (VP::fSat, 0);
+}
+
+// Hann-windowed magnitude at one frequency (single-bin DFT), scaled to sine amplitude.
+static double toneLevel (const std::vector<double>& x, size_t from, size_t n, double hz, double fs)
+{
+    std::complex<double> s = 0;
+    for (size_t i = 0; i < n; ++i) s += x[from + i] * (0.5 - 0.5 * std::cos (kTwoPi * (double) i / (double) n)) * std::polar (1.0, -kTwoPi * hz * (double) i / fs);
+    return 4.0 * std::abs (s) / (double) n;
+}
+
+// Frequency from the phase advance between two windows, accurate to far below a cent.
+static double measureHz (const std::vector<double>& x, double guess, double fs, size_t from)
+{
+    const size_t n = (size_t) (0.4 * fs), hop = (size_t) (0.002 * fs);
+    auto ph = [&] (size_t o) { std::complex<double> s = 0; for (size_t i = 0; i < n; ++i) s += x[from + o + i] * (0.5 - 0.5 * std::cos (kTwoPi * (double) i / (double) n)) * std::polar (1.0, -kTwoPi * guess * (double) i / fs); return std::arg (s); };
+    double d = ph (hop) - ph (0) - kTwoPi * guess * (double) hop / fs;
+    d -= kTwoPi * std::round (d / kTwoPi);
+    return guess + d * fs / (kTwoPi * (double) hop);
+}
+static double cents (double a, double b) { return 1200 * std::log2 (a / b); }
+// Bessel function of the first kind (power series). besselJ is missing on macOS.
+static double besselJ (int k, double x)
+{
+    double term = 1; for (int i = 1; i <= k; ++i) term *= x / 2 / i;
+    double sum = term;
+    for (int m = 1; m < 30; ++m) { term *= -(x * x / 4) / (m * (double) (m + k)); sum += term; }
+    return sum;
+}
+static double dB (double x) { return 20 * std::log10 (std::max (x, 1e-12)); }
+
+//==============================================================================
+static void testParameterTable()
+{
+    std::vector<std::string> ids;
+    auto check = [&] (const ParamDef& d)
+    {
+        CHECK (d.min < d.max && d.def >= d.min && d.def <= d.max, "%s range", d.id);
+        CHECK (d.centre == 0 || (d.centre > d.min && d.centre < d.max), "%s centre", d.id);
+        if (d.kind == Kind::Choice) CHECK ((int) splitChoices (d.choices).size() == (int) d.max + 1, "%s choices", d.id);
+        CHECK (std::find (ids.begin(), ids.end(), d.id) == ids.end(), "%s duplicate", d.id);
+        ids.emplace_back (d.id);
+    };
+    for (auto& d : voiceParams) check (d);
+    for (auto& d : globalParams) check (d);
+    std::printf ("  %d parameters per voice, %d global, %d in total\n", VP::count, GP::count, VP::count * 8 + GP::count);
+    for (auto& p : starterPatches())
+    {
+        for (auto& s : p.voice)  { const int i = findVoiceParam (s.id);  CHECK (i >= 0 && s.value >= voiceParams[(size_t) i].min && s.value <= voiceParams[(size_t) i].max, "%s: %s", p.name, s.id); }
+        for (auto& s : p.global) { const int i = findGlobalParam (s.id); CHECK (i >= 0 && s.value >= globalParams[(size_t) i].min && s.value <= globalParams[(size_t) i].max, "%s: %s", p.name, s.id); }
+        for (auto& s : p.perVoice) CHECK (findVoiceParam (s[0].id) >= 0, "%s: %s", p.name, s[0].id);
+    }
+}
+
+static void testFrequencyAccuracy()
+{
+    double worst = 0;
+    for (double fs : kRates)
+        for (int wave : { 0, 2, 5, 6, 7, 8, 9 })
+            for (int note : { 33, 69, 96 })
+            {
+                SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aWave, wave); e.params.setAllVoices (VP::aHarm, 0.3); e.prepare (fs);
+                const auto a = render (e, 0.7, fs, { on (note) });
+                const double want = 440 * std::exp2 ((note - 69) / 12.0), got = measureHz (a.l, want, fs, (size_t) (0.2 * fs));
+                worst = std::max (worst, std::abs (cents (got, want)));
+                CHECK (std::abs (cents (got, want)) < 0.1, "wave %d note %d at %.0f: %.3f cents", wave, note, fs, cents (got, want));
+            }
+    std::printf ("  worst pitch error %.1e cents over 126 cases\n", worst);
+}
+
+static void testAllOscillatorTypes()
+{
+    for (double fs : { 44100.0, 192000.0 })
+    {
+        for (int w = 0; w < 10; ++w) for (int t = 0; t < (w == 6 ? 5 : 1); ++t)
+        {
+            SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aWave, w); e.params.setAllVoices (VP::aTable, t); e.params.setAllVoices (VP::aHarm, 0.5); e.params.setAllVoices (VP::aMorph, 0.4); e.params.setAllVoices (VP::aWtPos, 0.5); e.prepare (fs);
+            const auto a = render (e, 0.5, fs, { on (57) });
+            CHECK (a.finite() && a.rms (4800) > 0.03 && a.peak() < 0.8, "A wave %d table %d rms %.3f peak %.3f", w, t, a.rms (4800), a.peak());
+        }
+        for (int c = 0; c < 6; ++c) for (int sub = 0; sub < (c == 1 ? 5 : c == 2 ? 4 : 1); ++sub)
+        {
+            SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aLevel, c == 2 && sub == 3 ? 0.001 : 0); e.params.setAllVoices (VP::cLevel, 0.8);
+            e.params.setAllVoices (VP::cType, c); e.params.setAllVoices (VP::cNoise, sub); e.params.setAllVoices (VP::gSource, sub); e.params.setAllVoices (VP::rExcite, 0.5); e.prepare (fs);
+            const auto a = render (e, 1.0, fs, { on (57) });
+            CHECK (a.finite() && a.rms ((size_t) (0.3 * fs)) > 0.015 && a.peak() < 0.9, "C type %d/%d rms %.3f peak %.3f", c, sub, a.rms ((size_t) (0.3 * fs)), a.peak());
+        }
+    }
+    // Pitched C types follow the keyboard.
+    for (int c : { 0, 3, 4, 5 })
+    {
+        SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aLevel, 0); e.params.setAllVoices (VP::cLevel, 0.8); e.params.setAllVoices (VP::cType, c);
+        e.params.setAllVoices (VP::sBlur, 0); e.params.setAllVoices (VP::fAmount, 0.1); e.prepare (48000);
+        const auto a = render (e, 0.8, 48000, { on (64) });
+        const double want = 440 * std::exp2 (-5 / 12.0), got = measureHz (a.l, want, 48000, 12000);
+        CHECK (std::abs (cents (got, want)) < 1.5, "C type %d off by %.2f cents", c, cents (got, want));
+    }
+}
+
+static void testAliasing()
+{
+    // Energy that is not on a harmonic of a high saw, relative to the fundamental.
+    static const char* names[] = { "Eco", "Normal", "High", "Ultra" };
+    for (int q = 0; q < 4; ++q)
+    {
+        SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aWave, 2); e.params.global[GP::gQuality] = q; e.prepare (48000);
+        const int note = 101; const double f0 = 440 * std::exp2 ((note - 69) / 12.0);
+        const auto a = render (e, 0.5, 48000, { on (note) });
+        const double ref = toneLevel (a.l, 8000, 16384, f0, 48000);
+        double worst = 0;
+        for (double f = 100; f < 20000; f += 37.3) { const double h = std::round (f / f0) * f0; if (std::abs (f - h) > 40) worst = std::max (worst, toneLevel (a.l, 8000, 16384, f, 48000)); }
+        std::printf ("  saw at %.0f Hz, %s: worst alias %.1f dB\n", f0, names[q], dB (worst / ref));
+        CHECK (dB (worst / ref) < -70, "quality %d", q);
+    }
+    // Decimator: 26 kHz at 96 kHz must not fold down to 22 kHz; 18 kHz must pass.
+    Decimator d; d.setFactor (2);
+    for (double f : { 18000.0, 26500.0 })
+    {
+        d.reset(); double pk = 0;
+        for (int i = 0; i < 4000; ++i) { double x[2] = { std::sin (kTwoPi * f * (2 * i) / 96000), std::sin (kTwoPi * f * (2 * i + 1) / 96000) }; const double y = d.process (x); if (i > 500) pk = std::max (pk, std::abs (y)); }
+        if (f < 20000) CHECK (std::abs (dB (pk)) < 0.05, "pass band %.3f dB", dB (pk)); else CHECK (dB (pk) < -75, "stop band %.1f dB", dB (pk));
+    }
+}
+
+static void testSync()
+{
+    // Hard-synced A must repeat at B's frequency, whatever A's own pitch is.
+    for (double fs : { 48000.0, 96000.0 })
+    {
+        SynthEngine e; sinePatch (e.params);
+        e.params.setAllVoices (VP::aWave, 2); e.params.setAllVoices (VP::bMode, 4); e.params.setAllVoices (VP::bAmount, 0.45); e.prepare (fs);
+        const auto a = render (e, 0.7, fs, { on (57) });
+        CHECK (std::abs (cents (measureHz (a.l, 220, fs, (size_t) (0.2 * fs)), 220)) < 0.2, "sync pitch");
+        const double f0 = toneLevel (a.l, 9600, 19200, 220, fs), off1 = toneLevel (a.l, 9600, 19200, 330, fs), off2 = toneLevel (a.l, 9600, 19200, 1210, fs);
+        CHECK (dB (std::max (off1, off2) / f0) < -55, "between harmonics %.1f dB", dB (std::max (off1, off2) / f0));
+    }
+}
+
+static void testFm()
+{
+    // Phase modulation by a sine has known sidebands: check them against Bessel functions.
+    SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::bMode, 1); e.params.setAllVoices (VP::bAmount, 0.35); e.params.setAllVoices (VP::bRatio, 0.25); e.prepare (48000);
+    const auto a = render (e, 0.7, 48000, { on (81) });
+    const double beta = 0.35 * 0.35 * 1.3 * kTwoPi;
+    const double c = toneLevel (a.l, 9600, 19200, 880, 48000);
+    for (int k = 1; k <= 3; ++k)
+    {
+        const double got = toneLevel (a.l, 9600, 19200, 880 + 220 * k, 48000) / c, want = std::abs (besselJ (k, beta) / besselJ (0, beta));
+        CHECK (std::abs (dB (got / want)) < 0.3, "sideband %d: %.4f, expected %.4f", k, got, want);
+    }
+    // Linear FM keeps its pitch at full index with maximum feedback.
+    for (double fs : kRates)
+    {
+        SynthEngine f; sinePatch (f.params); f.params.setAllVoices (VP::bMode, 0); f.params.setAllVoices (VP::bAmount, 1); f.params.setAllVoices (VP::bFeed, 0.5); f.prepare (fs);
+        const auto x = render (f, 1.0, fs, { on (57) });
+        CHECK (x.finite() && x.peak() < 0.6, "FM peak %.3f", x.peak());
+        double onH = 0, offH = 0;
+        for (int k = 1; k < 12; ++k) { onH += std::pow (toneLevel (x.l, (size_t) (0.3 * fs), (size_t) (0.5 * fs), 220.0 * k, fs), 2); offH += std::pow (toneLevel (x.l, (size_t) (0.3 * fs), (size_t) (0.5 * fs), 220.0 * k + 110, fs), 2); }
+        CHECK (10 * std::log10 (offH / onH) < -40, "FM at %.0f drifts: %.1f dB", fs, 10 * std::log10 (offH / onH));
+    }
+}
+
+// Filter gain at one frequency, tested on the filter itself.
+static double filterGain (int type, int slope, double cut, double res, double hz, double fs = 96000, double morph = 0)
+{
+    VoiceFilter f; f.setType (type, slope); f.prepare (fs);
+    double pk = 0;
+    const int n = (int) (fs * 0.6);
+    std::vector<double> y ((size_t) n);
+    for (int i = 0; i < n; ++i) { f.setCoefficients (cut, cut, res, 0, 0, morph, fs); double l = 0.02 * std::sin (kTwoPi * hz * i / fs), r = l; f.process (l, r); y[(size_t) i] = l; }
+    pk = toneLevel (y, (size_t) (fs * 0.1), (size_t) (fs * 0.5), hz, fs);
+    return dB (pk / 0.02);
+}
+
+static void testFilterResponse()
+{
+    struct { int type, slope; double want; const char* n; } lp[] = { { 0, 0, -12, "LP12" }, { 1, 0, -24, "LP24" }, { 2, 0, -36, "LP36" } };
+    for (auto& t : lp)
+    {
+        CHECK (std::abs (filterGain (t.type, 0, 1000, 0, 1000) + 3.01) < 0.15, "%s at cutoff %.2f dB", t.n, filterGain (t.type, 0, 1000, 0, 1000));
+        CHECK (std::abs (filterGain (t.type, 0, 1000, 0, 100)) < 0.1, "%s pass band", t.n);
+        const double s = filterGain (t.type, 0, 500, 0, 4000) - filterGain (t.type, 0, 500, 0, 2000);
+        CHECK (std::abs (s - t.want) < 1.0, "%s slope %.1f dB/oct", t.n, s);
+    }
+    for (int s = 0; s < 3; ++s)
+    {
+        CHECK (std::abs (filterGain (3, s, 1000, 0, 1000) + 3.01) < 0.15, "HP corner");
+        CHECK (std::abs (filterGain (3, s, 2000, 0, 250) - filterGain (3, s, 2000, 0, 500) + 12.0 * (s + 1)) < 1.0, "HP slope %d", s);
+        CHECK (filterGain (5, s, 1000, 0.2, 1000) < -45 && std::abs (filterGain (5, s, 1000, 0.2, 60)) < 1, "notch %d: %.1f", s, filterGain (5, s, 1000, 0.2, 1000));
+        CHECK (filterGain (4, s, 1000, 0.5, 1000) > filterGain (4, s, 1000, 0.5, 250) + 10, "band pass %d", s);
+    }
+    CHECK (std::abs (filterGain (8, 0, 500, 0, 4000, 192000) - filterGain (8, 0, 500, 0, 2000, 192000) + 24) < 1.5, "ladder slope");
+    CHECK (std::abs (filterGain (9, 0, 1000, 0, 100, 96000, 0)) < 0.2 && std::abs (filterGain (9, 0, 1000, 0, 15000, 96000, 1)) < 0.4, "state variable morph ends");
+    // Comb peaks at multiples of its frequency.
+    CHECK (filterGain (6, 0, 500, 0.9, 1000) > filterGain (6, 0, 500, 0.9, 750) + 12, "comb peaks");
+    // Each vowel puts its first formant in a different place.
+    CHECK (filterGain (7, 0, 1500, 0.7, 730, 96000, 0) > filterGain (7, 0, 1500, 0.7, 270, 96000, 0) + 6, "formant A");
+    CHECK (filterGain (7, 0, 1500, 0.7, 270, 96000, 0.5) > filterGain (7, 0, 1500, 0.7, 730, 96000, 0.5) + 6, "formant I");
+}
+
+static void testFilterResonance()
+{
+    double last = -100;
+    for (double r : { 0.0, 0.3, 0.6, 0.9 }) { const double g = filterGain (1, 0, 1000, r, 1000); CHECK (g > last + 3, "resonance %.1f gives %.1f dB", r, g); last = g; }
+    // Maximum resonance, drive and saturation with fast cutoff sweeps: bounded at every rate.
+    Rng rng;
+    for (double fs : kRates) for (int type = 0; type < 10; ++type) for (double sat : { 0.0, 1.0 })
+    {
+        VoiceFilter f; f.setType (type, 2); f.prepare (fs);
+        double pk = 0;
+        for (int i = 0; i < 60000; ++i)
+        {
+            const double c = 1000 * std::exp2 (4.3 * std::sin (i * 0.013));
+            f.setCoefficients (c, c * 1.1, 1, sat, sat, 0.5 + 0.5 * std::sin (i * 0.001), fs);
+            double l = 2 * rng.bi(), r = l; f.process (l, r); pk = std::max ({ pk, std::abs (l), std::abs (r) });
+            if (! std::isfinite (l + r)) { pk = 1e9; break; }
+        }
+        CHECK (pk < 60, "type %d at %.0f reaches %.1f", type, fs, pk);
+    }
+}
+
+static void testEnvelopeTiming()
+{
+    for (double fs : kRates)
+    {
+        VoiceEnvelope e; e.setSampleRate (fs);
+        VoiceEnvelope::Settings s; s.a = 0.1; s.d = 0.2; s.s = 0.5; s.r = 0.3; s.vel = 0; e.set (s);
+        auto runUntil = [&] (const std::function<bool()>& done) { int n = 0; while (! done() && n < fs * 5) { e.process(); ++n; } return n / fs; };
+        e.noteOn (1, false);
+        const double a = runUntil ([&] { return e.getStage() != VoiceEnvelope::Stage::Attack; });
+        CHECK (std::abs (a - 0.1) < 0.001, "attack %.4f s at %.0f", a, fs);
+        const double d = runUntil ([&] { return e.getLevel() < 0.5 + 0.5 * 0.001001 || e.getStage() == VoiceEnvelope::Stage::Hold; });
+        CHECK (d > 0.17 && d < 0.205, "decay %.4f s", d);
+        for (int i = 0; i < fs; ++i) e.process();
+        CHECK (std::abs (e.getLevel() - 0.5) < 0.001, "sustain %.4f", e.getLevel());
+        e.noteOff();
+        const double r = runUntil ([&] { return e.getLevel() <= 0.0005; });
+        CHECK (std::abs (r - 0.3) < 0.002, "release %.4f s", r);
+
+        s.adr = true; e.set (s); e.kill(); e.noteOn (1, false);
+        CHECK (runUntil ([&] { return e.finished(); }) < 0.45, "ADR must end while the key is held");
+
+        s.loop = true; e.set (s); e.kill(); e.noteOn (1, false);
+        int rises = 0; bool up = false;
+        for (int i = 0; i < 3 * fs; ++i) { e.process(); const bool now = e.getStage() == VoiceEnvelope::Stage::Attack; rises += now && ! up; up = now; }
+        CHECK (rises >= 8, "loop cycles %d", rises);
+    }
+}
+
+static void testClicks()
+{
+    // Release, stealing, retrigger and filter type changes must not step the output.
+    // A 110 Hz sine moves by at most ~1.5 % of its peak per sample at 48 kHz.
+    auto worst = [] (const Audio& a) { double w = 0; for (size_t i = 1; i < a.l.size(); ++i) w = std::max (w, std::abs (a.l[i] - a.l[i - 1])); return w / a.peak(); };
+    { SynthEngine e; sinePatch (e.params); e.params.global[GP::gPoly] = 1; e.params.setAllVoices (VP::aeAttack, 0.01); e.params.setAllVoices (VP::aeRelease, 0.02); e.prepare (48000);
+      const auto a = render (e, 1.5, 48000, { on (45), on (47, 0.3), off (45, 0.5), off (47, 0.7), on (43, 0.71) });
+      CHECK (worst (a) < 0.04, "steal and release: %.3f", worst (a)); }
+    { SynthEngine e; sinePatch (e.params); e.params.global[GP::gMode] = 1; e.params.setAllVoices (VP::aeRetrig, 1); e.params.setAllVoices (VP::aeAttack, 0.01); e.prepare (48000);
+      const auto a = render (e, 1.0, 48000, { on (45), on (47, 0.3), on (45, 0.6) });
+      CHECK (worst (a) < 0.04, "retrigger: %.3f", worst (a)); }
+    { SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::fCut, 800); e.params.setAllVoices (VP::aeAttack, 0.01); e.prepare (48000);
+      Audio all = render (e, 0.2, 48000, { on (45) });
+      for (int t : { 8, 3, 9, 0, 4 }) { e.params.setAllVoices (VP::fType, t); const auto b = render (e, 0.1, 48000); all.l.insert (all.l.end(), b.l.begin(), b.l.end()); all.r.insert (all.r.end(), b.r.begin(), b.r.end()); }
+      CHECK (worst (all) < 0.05, "filter type change: %.3f", worst (all)); }
+}
+
+static void testAllocation()
+{
+    using A = VoiceAllocator;
+    std::array<A::VoiceInfo, 8> info {};
+    auto play = [&] (A& a, int note, const A::Config& c) { A::Commands k; a.noteOn (note, 0, 1, c, info, k); for (int i = 0; i < k.count; ++i) if (k.list[(size_t) i].type == A::Command::Start) info[(size_t) k.list[(size_t) i].voice] = { true, 1 }; return k; };
+
+    { A a; A::Config c; info = {}; bool used[8] {}; for (int i = 0; i < 8; ++i) used[play (a, 60 + i, c).list[0].voice] = true;
+      for (bool u : used) CHECK (u, "eight notes must use eight voices");
+      CHECK (play (a, 80, c).list[0].voice == 0, "oldest voice is stolen first");
+      A::Commands k; a.noteOff (65, 0, c, k); CHECK (k.count == 1 && k.list[0].voice == 5, "release finds its voice");
+      CHECK (play (a, 81, c).list[0].voice == 5, "released voices are stolen before held ones"); }
+    { A a; A::Config c; c.steal = A::KeepLowest; info = {}; for (int i = 0; i < 8; ++i) play (a, i == 0 ? 30 : 60 + i, c);
+      CHECK (play (a, 90, c).list[0].voice != 0, "lowest note is protected"); }
+    { A a; A::Config c; c.steal = A::Quietest; info = {}; for (int i = 0; i < 8; ++i) play (a, 60 + i, c); info[3].level = 0.1;
+      CHECK (play (a, 90, c).list[0].voice == 3, "quietest"); }
+    { A a; A::Config c; c.steal = A::Off; info = {}; for (int i = 0; i < 8; ++i) play (a, 60 + i, c); CHECK (play (a, 90, c).count == 0, "stealing off"); }
+    { A a; A::Config c; c.voices = 3; c.enabled[1] = false; info = {}; int hi = 0; for (int i = 0; i < 6; ++i) { const int v = play (a, 60 + i, c).list[0].voice; CHECK (v != 1, "disabled voice used"); hi = std::max (hi, v); } CHECK (hi == 3, "voice limit"); }
+    { A a; A::Config c; c.mode = A::Mono; info = {}; play (a, 60, c); auto k = play (a, 64, c); CHECK (k.count == 1 && k.list[0].voice == 0 && k.list[0].overlapped, "mono overlap");
+      A::Commands r; a.noteOff (64, 0, c, r); CHECK (r.count == 1 && r.list[0].type == A::Command::Start && r.list[0].note == 60, "mono returns to the held note");
+      A::Commands r2; a.noteOff (60, 0, c, r2); CHECK (r2.count == 1 && r2.list[0].type == A::Command::Release, "mono release"); }
+    { A a; A::Config c; c.mode = A::Mono; c.priority = A::Low; info = {}; play (a, 60, c); CHECK (play (a, 64, c).count == 0, "low priority ignores higher notes"); CHECK (play (a, 50, c).count == 1, "low priority takes lower notes"); }
+    { A a; A::Config c; c.mode = A::Unison; c.voices = 6; info = {}; const auto k = play (a, 60, c); CHECK (k.count == 6 && k.list[5].uniIndex == 5, "unison stack"); A::Commands r; a.noteOff (60, 0, c, r); CHECK (r.count == 6, "unison release"); }
+    { A a; A::Config c; info = {}; play (a, 60, c); A::Commands k; a.sustain (0, true, c, k); a.noteOff (60, 0, c, k); CHECK (k.count == 0, "pedal holds"); a.sustain (0, false, c, k); CHECK (k.count == 1, "pedal up releases"); }
+}
+
+static void testMidi()
+{
+    // Notes start on the exact sample, whatever the block size.
+    size_t first[3]; int bi = 0;
+    for (int block : { 32, 441, 2048 })
+    {
+        SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aPhase, 0.25); e.params.setAllVoices (VP::aeAttack, 0.0005); e.params.global[GP::gQuality] = 0; e.prepare (48000);
+        const auto a = render (e, 0.2, 48000, { { Event::NoteOn, 5003, 0, 69, 1.0 } }, block);
+        size_t i = 0; while (i < a.l.size() && std::abs (a.l[i]) < 1e-9) ++i;
+        first[bi++] = i;
+    }
+    CHECK (first[0] == first[1] && first[1] == first[2] && first[0] >= 5003 && first[0] <= 5005, "note starts at %zu %zu %zu", first[0], first[1], first[2]);
+
+    { SynthEngine e; sinePatch (e.params); e.prepare (48000);
+      const auto a = render (e, 0.8, 48000, { on (69), { Event::PitchBend, 0, 0, 0, 1.0 } });
+      CHECK (std::abs (cents (measureHz (a.l, 493.88, 48000, 12000), 440)) - 200 < 0.5, "bend of two semitones"); }
+    { SynthEngine e; sinePatch (e.params); e.prepare (48000);
+      const auto a = render (e, 0.8, 48000, { on (69, 0, 48000, 0.2) }); const auto lv = a.rms (24000);
+      SynthEngine f; sinePatch (f.params); f.params.setAllVoices (VP::aeVel, 1); f.prepare (48000);
+      const auto b = render (f, 0.8, 48000, { on (69, 0, 48000, 0.2) });
+      CHECK (b.rms (24000) < lv * 0.3, "velocity sensitivity"); }
+    { SynthEngine e; e.prepare (48000); render (e, 0.1, 48000, { on (60), on (64), on (67) }); CHECK (e.activeVoices() == 3, "three voices"); render (e, 1.5, 48000, { { Event::Controller, 0, 0, 123, 0 } }); CHECK (e.activeVoices() == 0, "all notes off leaves %d", e.activeVoices()); }
+}
+
+static void testMpe()
+{
+    // Two notes on their own channels bend independently.
+    SynthEngine e; sinePatch (e.params); e.params.global[GP::gMpe] = 1; e.prepare (48000);
+    const auto a = render (e, 0.9, 48000, { on (69, 0, 48000, 1, 1), on (76, 0, 48000, 1, 2), { Event::PitchBend, 0, 1, 0, 3.0 / 48.0 } });
+    const double c = 440 * std::exp2 (3 / 12.0), ee = 440 * std::exp2 (7 / 12.0);
+    const double l1 = toneLevel (a.l, 14400, 24000, c, 48000), l2 = toneLevel (a.l, 14400, 24000, ee, 48000), l0 = toneLevel (a.l, 14400, 24000, 440, 48000);
+    CHECK (std::abs (dB (l1 / l2)) < 0.5 && dB (l0 / l1) < -50, "bent %.1f, still %.1f, original %.1f dB", dB (l1), dB (l2), dB (l0));
+
+    auto bright = [] (double pressure)
+    {
+        SynthEngine s; sinePatch (s.params); s.params.setAllVoices (VP::aWave, 2); s.params.setAllVoices (VP::fCut, 300); s.params.global[GP::gMpe] = 1; s.params.global[GP::gPressCut] = 5; s.prepare (48000);
+        const auto x = render (s, 0.6, 48000, { on (57, 0, 48000, 1, 3), { Event::Pressure, 0, 3, 0, pressure } });
+        return toneLevel (x.l, 9600, 19200, 2200, 48000);
+    };
+    CHECK (dB (bright (1) / bright (0)) > 25, "pressure opens the filter by %.1f dB", dB (bright (1) / bright (0)));
+}
+
+static void testGlide()
+{
+    SynthEngine e; sinePatch (e.params); e.params.global[GP::gMode] = 1; e.params.setAllVoices (VP::glideMode, 1); e.params.setAllVoices (VP::glide, 0.5); e.prepare (48000);
+    render (e, 0.3, 48000, { on (48) });
+    render (e, 0.25, 48000, { on (60) });
+    CHECK (std::abs (e.voice (0).getPitch() - 54) < 0.05, "half way at %.2f", e.voice (0).getPitch());
+    render (e, 0.3, 48000);
+    CHECK (e.voice (0).getPitch() == 60, "arrives");
+}
+
+static void testStereo()
+{
+    SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::vPan, -1); e.prepare (48000);
+    auto a = render (e, 0.4, 48000, { on (60) });
+    double l = 0, r = 0; for (size_t i = 9600; i < a.l.size(); ++i) { l += a.l[i] * a.l[i]; r += a.r[i] * a.r[i]; }
+    CHECK (r < l * 1e-12, "hard left leaks");
+    SynthEngine c; sinePatch (c.params); c.prepare (48000);
+    a = render (c, 0.4, 48000, { on (60) });
+    double d = 0; for (size_t i = 0; i < a.l.size(); ++i) d = std::max (d, std::abs (a.l[i] - a.r[i]));
+    CHECK (d < 1e-12, "centre must be identical on both sides");
+}
+
+static void testIndependentVoices()
+{
+    // Each voice keeps its own settings: voice 2 is tuned a fifth up.
+    SynthEngine e; sinePatch (e.params); e.params.voice[1][VP::vTune] = 7; e.prepare (48000);
+    const auto a = render (e, 0.8, 48000, { on (57), on (69) });
+    CHECK (toneLevel (a.l, 9600, 19200, 220, 48000) > 0.1 && toneLevel (a.l, 9600, 19200, 659.255, 48000) > 0.1 && toneLevel (a.l, 9600, 19200, 440, 48000) < 0.001, "per-voice tuning");
+}
+
+static void testUserWavetable()
+{
+    std::vector<float> audio (4 * 512);
+    for (size_t i = 0; i < audio.size(); ++i) audio[i] = (float) std::sin (kTwoPi * (double) (i % 512) / 512 * (double) (1 + i / 512));
+    const auto wt = Wavetable::fromAudio (audio.data(), (int) audio.size(), 512);
+    CHECK (wt && wt->frames.size() == 4, "four frames");
+    SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aWave, 6); e.params.setAllVoices (VP::aTable, 5); e.params.setAllVoices (VP::aWtPos, 1);
+    e.prepare (48000); e.setUserWavetable (wt.get());
+    const auto a = render (e, 0.6, 48000, { on (57) });
+    CHECK (toneLevel (a.l, 9600, 19200, 880, 48000) > 50 * toneLevel (a.l, 9600, 19200, 220, 48000), "last frame is the fourth harmonic");
+    CHECK (Wavetable::fromAudio (nullptr, 0, 2048) == nullptr, "empty import");
+}
+
+static void randomPatch (ParamSnapshot& p, Rng& rng, bool extreme)
+{
+    auto pick = [&] (const ParamDef& d) { double u = rng.uni(); if (extreme && rng.uni() < 0.35) u = rng.uni() < 0.5 ? 0 : 1; const double v = d.min + (d.max - d.min) * (d.centre > 0 ? u * u * u : u); return d.kind == Kind::Float ? v : std::round (v); };
+    for (auto& v : p.voice) for (int i = 0; i < VP::count; ++i) v[(size_t) i] = pick (voiceParams[(size_t) i]);
+    for (int i = 0; i < GP::count; ++i) p.global[(size_t) i] = pick (globalParams[(size_t) i]);
+}
+
+static void testFeedbackStability()
+{
+    // Everything that feeds back, at maximum, for 20 s of audio per case.
+    for (int route = 0; route < 4; ++route) for (int c = 0; c < 6; ++c)
+    {
+        SynthEngine e; auto& p = e.params; p.setAllVoices (VP::route, route); p.setAllVoices (VP::cType, c);
+        for (int i : { VP::bAmount, VP::bFeed, VP::bLevel, VP::cLevel, VP::lAB, VP::lBC, VP::lCA, VP::lAC, VP::fAmount, VP::fTone, VP::fRes, VP::fDrive, VP::fSat, VP::rExcite, VP::aeSustain }) p.setAllVoices (i, 1);
+        p.setAllVoices (VP::bMode, 5); p.setAllVoices (VP::rDecay, 30); p.setAllVoices (VP::fCut, 900); p.setAllVoices (VP::fType, 8); p.global[GP::gVolume] = 12; p.global[GP::gQuality] = 0;
+        e.prepare (48000);
+        const auto a = render (e, 20, 48000, { on (36), on (43), on (60) });
+        double dc = 0; for (size_t i = a.l.size() / 2; i < a.l.size(); ++i) dc += a.l[i]; dc /= (double) (a.l.size() / 2);
+        CHECK (a.finite() && a.peak() <= 1.0 && a.rms (480000) > 0.01 && std::abs (dc) < 0.005, "route %d C %d: peak %.2f rms %.3f dc %.4f", route, c, a.peak(), a.rms (480000), dc);
+    }
+}
+
+static void testRandomStress()
+{
+    // Random patches, notes, controllers and block sizes. Checks bounds and that nothing allocates.
+    Rng rng; rng.seed (2026);
+    long allocs = 0; int cases = 0;
+    for (int i = 0; i < 180; ++i)
+    {
+        const double fs = kRates[i % 6];
+        SynthEngine e; randomPatch (e.params, rng, i & 1); e.prepare (fs);
+        std::vector<double> l (2048), r (2048); std::vector<Event> ev; ev.reserve (64);
+        double pk = 0; bool fin = true;
+        for (double t = 0; t < 0.6;)
+        {
+            const int n = 1 + (int) (rng.uni() * 1500);
+            ev.clear();
+            for (int k = 0, m = (int) (rng.uni() * 5); k < m; ++k)
+            {
+                const int type = (int) (rng.uni() * 7);
+                ev.push_back ({ (Event::Type) std::min (type, 5), (int) (rng.uni() * n), (int) (rng.uni() * 16), type == 5 ? (rng.uni() < 0.5 ? 64 : 1) : (int) (rng.uni() * 128), rng.uni() });
+            }
+            std::sort (ev.begin(), ev.end(), [] (auto& a, auto& b) { return a.offset < b.offset; });
+            if (rng.uni() < 0.1) { randomPatch (e.params, rng, true); }
+            const long before = gAllocs;
+            e.process (l.data(), r.data(), n, ev.data(), (int) ev.size());
+            allocs += gAllocs - before;
+            for (int k = 0; k < n; ++k) { fin &= std::isfinite (l[(size_t) k]) && std::isfinite (r[(size_t) k]); pk = std::max ({ pk, std::abs (l[(size_t) k]), std::abs (r[(size_t) k]) }); }
+            t += n / fs;
+        }
+        CHECK (fin && pk <= 1.0, "case %d: peak %.3f", i, pk); ++cases;
+    }
+    CHECK (allocs == 0, "%ld allocations during processing", allocs);
+    std::printf ("  %d random sessions, %ld allocations while processing\n", cases, allocs);
+}
+
+static void testSampleRateChange()
+{
+    SynthEngine e; sinePatch (e.params);
+    for (double fs : { 48000.0, 192000.0, 44100.0, 96000.0 }) for (int q : { 3, 0, 1 })
+    {
+        e.params.global[GP::gQuality] = q; e.prepare (fs);
+        const auto a = render (e, 0.7, fs, { on (69) });
+        CHECK (std::abs (cents (measureHz (a.l, 440, fs, (size_t) (0.2 * fs)), 440)) < 0.1, "%.0f quality %d", fs, q);
+    }
+    // Changing quality while a note sounds.
+    e.params.global[GP::gQuality] = 1; e.prepare (48000);
+    render (e, 0.2, 48000, { on (69) });
+    for (int q : { 3, 0, 2, 1 }) { e.params.global[GP::gQuality] = q; const auto a = render (e, 0.3, 48000); CHECK (a.finite() && a.rms (4800) > 0.1 && a.peak() < 0.8, "live quality change to %d", q); }
+}
+
+static void testStarterPatches()
+{
+    for (auto& p : starterPatches())
+    {
+        SynthEngine e; applyPatch (p, e.params); e.prepare (48000); e.setModulation (patchWiring (p));
+        for (auto& w : p.wires) CHECK (ModDst::fromId (w.dest) >= 0, "%s: %s", p.name, w.dest);
+        const auto a = render (e, 4, 48000, { on (48, 0, 48000, 0.8), on (55, 0, 48000, 0.8), on (63, 0, 48000, 0.8) });
+        const double loud = dB (a.rms (0, 144000));
+        std::printf ("  %-14s peak %5.1f dB   rms %5.1f dB\n", p.name, dB (a.peak()), loud);
+        CHECK (a.finite() && loud > -32 && loud < -8, "%s rms %.1f", p.name, loud);
+    }
+}
+
+//==============================================================================
+static ModConnection wire (int src, int dst, double amount, int from = 0, int to = 0)
+{
+    ModConnection c; c.on = true; c.source = src; c.dest = dst; c.amount = amount; c.sourceVoice = from; c.targetVoice = to; return c;
+}
+static ModPatch wires (std::initializer_list<ModConnection> cs) { ModPatch p; size_t i = 0; for (auto& c : cs) p.slots[i++] = c; return p; }
+
+static void testLfo()
+{
+    // Rate, counted over ten seconds at every sample rate, through the running engine.
+    for (double fs : kRates) for (double hz : { 0.7, 5.0, 33.0 })
+    {
+        SynthEngine e; e.params.setAllVoices (VP::l1Rate, hz); e.prepare (fs);
+        int rises = 0; double last = 0, firstT = -1, lastT = 0; std::vector<double> l (32), r (32);
+        for (long i = 0; i < (long) (10 * fs / 32); ++i)
+        {
+            e.process (l.data(), r.data(), 32, nullptr, 0);
+            const double v = e.sourceValue (0, ModSrc::Lfo1), t = (double) i * 32 / fs;
+            if (last < 0 && v >= 0) { const double at = t + 32 / fs * (-last / (v - last)); if (firstT < 0) firstT = at; else ++rises; lastT = at; }
+            last = v;
+        }
+        const double got = rises / (lastT - firstT);
+        CHECK (std::abs (got / hz - 1) < 0.001, "LFO %.1f Hz runs at %.4f at %.0f", hz, got, fs);
+    }
+    GlobalClock clock; clock.prepare (48000); float drawn[kDrawnPoints]; for (int i = 0; i < kDrawnPoints; ++i) drawn[i] = i < 16 ? 1.f : -0.5f;
+    Lfo lfo;
+    for (int w = 0; w < 10; ++w)
+    {
+        double lo = 9, hi = -9, sum = 0; int n = 0;
+        for (int c = 0; c < 40; ++c) for (double t = 0; t < 1; t += 0.01) { const double v = lfo.shape (w, t, c, 0.25, drawn); lo = std::min (lo, v); hi = std::max (hi, v); sum += v; ++n; }
+        CHECK (lo >= -1 && hi <= 1 && hi - lo > 1.4, "shape %d spans %.2f to %.2f", w, lo, hi);
+        if (w < 5) CHECK (std::abs (sum / n) < 0.03, "shape %d mean %.3f", w, sum / n);
+    }
+    CHECK (lfo.shape (Lfo::Triangle, 0.25, 0, 0, drawn) == 1 && lfo.shape (Lfo::Pulse, 0.24, 0, 0.25, drawn) == 1 && lfo.shape (Lfo::Pulse, 0.26, 0, 0.25, drawn) == -1, "exact points");
+    CHECK (std::abs (lfo.shape (Lfo::Drawn, 0.1, 0, 0, drawn) - 1) < 1e-6 && std::abs (lfo.shape (Lfo::Drawn, 0.6, 0, 0, drawn) + 0.5) < 1e-6, "drawn shape");
+    // Delay, then fade in.
+    double p[12] { Lfo::Square, 0.01, 0, 0, 1, 0, 0, 0.5, 1.0, 1, 0, 0.5 };
+    lfo.reset(); lfo.noteStart (p); double t = 0, at4 = 9, at10 = 0, at16 = 0;
+    for (int i = 0; i < 3000; ++i) { const double v = lfo.process (p, false, clock, drawn, 32, 48000); t += 32 / 48000.0; if (t < 0.45) at4 = v; if (t < 1.0) at10 = v; if (t < 1.6) at16 = v; }
+    CHECK (at4 == 0 && std::abs (at10 - 0.5) < 0.01 && at16 == 1, "delay and fade: %.3f %.3f %.3f", at4, at10, at16);
+}
+
+static void testClock()
+{
+    static const double want[] = { 32, 16, 8, 4, 8 / 3.0, 6, 2, 4 / 3.0, 3, 1, 2 / 3.0, 1.5, 0.5, 1 / 3.0, 0.75, 0.25, 1 / 6.0, 0.375, 0.125, 1 / 12.0, 0.1875, 0.0625, 1 / 24.0, 0.09375 };
+    const auto names = splitChoices (QE_DIVISIONS);
+    for (int i = 0; i < 24; ++i) CHECK (std::abs (GlobalClock::divisionBeats (i) - want[i]) < 1e-12, "division %s = %.4f", names[(size_t) i].c_str(), GlobalClock::divisionBeats (i));
+
+    // Locked to song position: jumping to any place gives the same LFO phase.
+    auto at = [] (double ppq) { SynthEngine e; e.params.setAllVoices (VP::l1Sync, 1); e.params.setAllVoices (VP::l1Wave, Lfo::Saw); e.prepare (48000); std::vector<double> b (32); e.setTransport (120, ppq, true); e.process (b.data(), b.data(), 32, nullptr, 0); return e.sourceValue (2, ModSrc::Lfo1); };
+    CHECK (std::abs (at (0.5) - at (17.5)) < 1e-9 && std::abs (at (3.25) - (-0.5 + 2 * 32.0 / 24000)) < 1e-6, "host position lock: %.5f", at (3.25));
+
+    // MIDI clock at 137 BPM with jitter.
+    SynthEngine e; e.params.global[GP::gClock] = GlobalClock::Midi; e.prepare (48000);
+    Rng rng; std::vector<Event> ev { { Event::ClockStart, 0, 0, 0, 0 } };
+    const double tick = 48000 * 60 / 137.0 / 24;
+    for (int i = 0; i < 24 * 16 + 1; ++i) ev.push_back ({ Event::ClockTick, (int) (10 + i * tick + rng.bi() * 20), 0, 0, 0 });
+    render (e, (10 + 24 * 16 * tick) / 48000 + 0.002, 48000, ev);
+    CHECK (std::abs (e.getClock().bpm() - 137) < 0.4 && std::abs (e.getClock().beats() - 16) < 0.03, "MIDI clock: %.2f BPM at beat %.3f", e.getClock().bpm(), e.getClock().beats());
+    SynthEngine f; f.params.global[GP::gClock] = GlobalClock::Internal; f.params.global[GP::gBpm] = 90; f.prepare (44100); render (f, 4, 44100);
+    CHECK (std::abs (f.getClock().beats() - 6) < 1e-6, "internal clock: beat %.4f", f.getClock().beats());
+}
+
+static void testConnectionShaping()
+{
+    auto c = wire (ModSrc::Lfo1, VP::fCut, 1);
+    CHECK (c.shape (0.5, true) == 0.5, "plain");
+    c.polarity = ModPolarity::Unipolar; CHECK (c.shape (-1, true) == 0 && c.shape (1, true) == 1, "to unipolar");
+    c.polarity = ModPolarity::Bipolar; CHECK (c.shape (0, false) == -1 && c.shape (0.5, false) == 0, "to bipolar");
+    c = wire (1, 1, 1); c.invert = true; CHECK (c.shape (0.25, true) == -0.25 && c.shape (0.25, false) == 0.75, "invert");
+    c = wire (1, 1, 1); c.curve = 1; CHECK (std::abs (c.shape (-0.5, true) + std::pow (0.5, 8)) < 1e-12, "curve"); c.curve = -1; CHECK (c.shape (0.5, true) > 0.9, "curve");
+    c = wire (1, 1, 1); c.sourceScale = 4; CHECK (c.shape (0.5, true) == 1, "source scale limits"); c.destScale = 0.5; CHECK (c.shape (0.5, true) == 0.5, "destination scale");
+    c = wire (1, 1, 1); c.offset = 0.25; CHECK (c.shape (0.5, true) == 0.75, "offset");
+    for (int i = 0; i < 2000; ++i) { const int d = i < 1000 ? i : i + 1000; if (ModDst::valid (d)) CHECK (ModDst::fromId (ModDst::id (d)) == d, "id of %d", d); }
+}
+
+static void testModulationRouting()
+{
+    // Every valid destination moves when wired, and returns when the wire is removed.
+    int tested = 0;
+    for (int d = 0; d < ModDst::GlobalEnd; ++d)
+    {
+        if (! ModDst::valid (d) || ModDst::isPitch (d)) continue;
+        SynthEngine e; e.params.global[GP::gMacro1] = 0; e.prepare (48000);
+        const auto* def = ModDst::param (d); const double sign = def->def > (def->min + def->max) / 2 ? -1 : 1;
+        e.setModulation (wires ({ wire (ModSrc::Macro1, d, 0.3 * sign) }));
+        render (e, 0.02, 48000, { on (60) });
+        auto value = [&] { return ModDst::isGlobal (d) ? (double) e.globalView (d - ModDst::Global) : e.effective (0)[(size_t) d]; };
+        const double before = value();
+        e.params.global[GP::gMacro1] = 1; render (e, 0.05, 48000); const double during = value();
+        e.setModulation (ModPatch()); render (e, 0.05, 48000);
+        CHECK ((during - before) * sign > 1e-5 * (def->max - def->min) && std::abs (value() - before) < 1e-5 * (def->max - def->min), "%s: %.4f, %.4f, %.4f", ModDst::name (d).c_str(), before, during, value());
+        ++tested;
+    }
+    std::printf ("  %d destinations tested\n", tested);
+
+    // Pitch: a quarter of 48 semitones is exactly one octave.
+    SynthEngine e; sinePatch (e.params); e.params.global[GP::gMacro1] = 1; e.prepare (48000); e.setModulation (wires ({ wire (ModSrc::Macro1, ModDst::PitchA, 0.25) }));
+    auto a = render (e, 0.8, 48000, { on (57) });
+    CHECK (std::abs (cents (measureHz (a.l, 440, 48000, 12000), 440)) < 0.1, "one octave");
+
+    // Velocity reaches the first sample of a note, without sliding in from the previous one.
+    SynthEngine v; sinePatch (v.params); v.prepare (48000); v.setModulation (wires ({ wire (ModSrc::Velocity, ModDst::PitchA, 0.25) }));
+    a = render (v, 1.0, 48000, { on (45, 0, 48000, 0.2), off (45, 0.2), on (57, 0.4, 48000, 1.0) });
+    CHECK (std::abs (cents (measureHz (a.l, 440, 48000, (size_t) (0.41 * 48000)), 440)) < 0.2, "velocity to pitch");
+
+    // Values read only at note start are modulated too: glide of 0.1 s + half its range.
+    SynthEngine gl; sinePatch (gl.params); gl.params.global[GP::gMode] = 1; gl.params.setAllVoices (VP::glideMode, 1); gl.params.setAllVoices (VP::glide, 0); gl.params.global[GP::gMacro1] = 1; gl.prepare (48000);
+    gl.setModulation (wires ({ wire (ModSrc::Macro1, VP::glide, 0.1) })); render (gl, 0.3, 48000, { on (48) }); render (gl, 0.25, 48000, { on (60) });
+    CHECK (std::abs (gl.voice (0).getPitch() - 54) < 0.1, "modulated glide: %.2f", gl.voice (0).getPitch());
+    SynthEngine bp; bp.params.global[GP::gClock] = GlobalClock::Internal; bp.params.global[GP::gBpm] = 100; bp.params.global[GP::gMacro1] = 1; bp.prepare (48000);
+    bp.setModulation (wires ({ wire (ModSrc::Macro1, ModDst::Global + (int) GP::gBpm, 0.5) })); render (bp, 6, 48000);
+    CHECK (std::abs (bp.getClock().beats() - 24) < 0.05, "modulated tempo: beat %.3f", bp.getClock().beats());
+
+    // Slew: after one time constant the value is 63 % there.
+    SynthEngine s; s.prepare (48000); auto w = wire (ModSrc::Macro1, VP::aHarm, 1); w.slew = 0.5; s.setModulation (wires ({ w })); render (s, 0.05, 48000, { on (60) });
+    s.params.global[GP::gMacro1] = 1; render (s, 0.5, 48000);
+    CHECK (std::abs (s.effective (0)[VP::aHarm] - 0.632) < 0.01, "slew: %.3f", s.effective (0)[VP::aHarm]);
+
+    // Modulating an LFO's rate from another LFO really changes its speed.
+    SynthEngine q; q.params.setAllVoices (VP::l1Rate, 1); q.params.global[GP::gMacro1] = 1; q.prepare (48000);
+    q.setModulation (wires ({ wire (ModSrc::Macro1, VP::l1Rate, std::log2 (8.0) / std::log2 (10000.0)) }));
+    int rises = 0; double last = 0; for (int i = 0; i < 1500 * 4; ++i) { render (q, 32 / 48000.0, 48000); const double x = q.sourceValue (0, ModSrc::Lfo1); rises += last < 0 && x >= 0; last = x; }
+    CHECK (std::abs (rises - 32) <= 1, "rate x8 for 4 s: %d cycles", rises);
+}
+
+static void testCrossVoice()
+{
+    // Control: voice 1's own LFO setting moves only voice 2.
+    SynthEngine e; e.params.voice[0][VP::l1Wave] = Lfo::Square; e.params.voice[0][VP::l1Rate] = 0.01; e.prepare (48000);
+    e.setModulation (wires ({ wire (ModSrc::Lfo1, VP::fCut, -0.5, 1, 2) }));
+    render (e, 0.1, 48000, { on (60), on (64), on (67) });
+    CHECK (e.effective (1)[VP::fCut] < 700 && e.effective (0)[VP::fCut] == 20000 && e.effective (2)[VP::fCut] == 20000, "voice 1 to voice 2 only");
+
+    // Audio rate: voice 1's oscillator phase-modulates voice 2. Sidebands follow theory.
+    for (double fs : { 48000.0, 192000.0 }) for (int quality : { 0, 2 })
+    {
+        SynthEngine x; sinePatch (x.params); x.params.global[GP::gQuality] = quality; x.params.voice[0][VP::vLevel] = 0; x.prepare (fs);
+        x.setModulation (wires ({ wire (ModSrc::OscA, VP::aPhase, 0.2, 1, 2) }));
+        const auto a = render (x, 0.7, fs, { on (57), on (81) });
+        const size_t from = (size_t) (0.2 * fs), n = (size_t) (0.4 * fs);
+        const double beta = 0.2 * kTwoPi, c = toneLevel (a.l, from, n, 880, fs);
+        for (int k = 1; k <= 3; ++k)
+        {
+            const double got = toneLevel (a.l, from, n, 880 + 220 * k, fs) / c, want = std::abs (besselJ (k, beta) / besselJ (0, beta));
+            CHECK (std::abs (dB (got / want)) < 0.3, "cross-voice sideband %d at %.0f: %.4f, expected %.4f", k, fs, got, want);
+        }
+    }
+    // Audio-rate level modulation gives the two sum and difference tones of ring modulation.
+    SynthEngine y; sinePatch (y.params); y.params.setAllVoices (VP::aLevel, 0.5); y.params.voice[0][VP::vLevel] = 0; y.prepare (48000);
+    y.setModulation (wires ({ wire (ModSrc::OscA, VP::aLevel, 0.5, 1, 2) }));
+    const auto a = render (y, 0.7, 48000, { on (57), on (81) });
+    const double c = toneLevel (a.l, 9600, 19200, 880, 48000);
+    CHECK (std::abs (dB (toneLevel (a.l, 9600, 19200, 1100, 48000) / c) + 6.02) < 0.2 && std::abs (dB (toneLevel (a.l, 9600, 19200, 660, 48000) / c) + 6.02) < 0.2, "amplitude modulation");
+}
+
+static ModPatch randomWires (Rng& rng, int count)
+{
+    ModPatch m; int n = 0;
+    while (n < count)
+    {
+        ModConnection c; c.on = true; c.source = 1 + (int) (rng.uni() * (ModSrc::count - 1));
+        const double u = rng.uni(); c.dest = u < 0.15 ? ModDst::PitchA + (int) (rng.uni() * 3) : u < 0.3 ? ModDst::Global + (int) (rng.uni() * (int) GP::count) : (int) (rng.uni() * (int) VP::count);
+        if (! c.active()) continue;
+        c.sourceVoice = rng.uni() < 0.5 ? 0 : 1 + (int) (rng.uni() * 8); c.targetVoice = rng.uni() < 0.5 ? 0 : 1 + (int) (rng.uni() * 8);
+        c.amount = rng.bi(); c.offset = rng.bi() * 0.5; c.curve = rng.bi(); c.slew = rng.uni() < 0.5 ? 0 : rng.uni(); c.sourceScale = rng.uni() * 4; c.destScale = rng.uni() * 4;
+        c.invert = rng.uni() < 0.3; c.polarity = (ModPolarity) (int) (rng.uni() * 3);
+        m.slots[(size_t) n++] = c;
+    }
+    return m;
+}
+
+static void testModulationStress()
+{
+    // All 192 slots in use with random wiring, including changes while playing.
+    Rng rng; rng.seed (99); long allocs = 0; double worst = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        const double fs = kRates[i % 6];
+        SynthEngine e; randomPatch (e.params, rng, true); e.params.global[GP::gQuality] = i % 2; e.prepare (fs); e.setModulation (randomWires (rng, ModPatch::kSlots));
+        std::vector<double> l (512), r (512); double pk = 0; bool fin = true; int count = 0;
+        for (int b = 0; b < (int) (0.8 * fs / 512); ++b)
+        {
+            if (rng.uni() < 0.04) e.setModulation (randomWires (rng, ModPatch::kSlots));
+            Event ev[2] { { rng.uni() < 0.6 ? Event::NoteOn : Event::NoteOff, (int) (rng.uni() * 200), 0, 24 + (int) (rng.uni() * 80), 1 }, { Event::ClockTick, 300, 0, 0, 0 } };
+            const long before = gAllocs; e.process (l.data(), r.data(), 512, ev, rng.uni() < 0.15 ? 2 : 0); allocs += gAllocs - before;
+            count = std::max (count, e.modulation().activeCount());
+            for (int k = 0; k < 512; ++k) { fin &= std::isfinite (l[(size_t) k] + r[(size_t) k]); pk = std::max ({ pk, std::abs (l[(size_t) k]), std::abs (r[(size_t) k]) }); }
+        }
+        CHECK (fin && pk <= 1.0 && count == ModPatch::kSlots, "case %d: peak %.3f, %d connections", i, pk, count); worst = std::max (worst, pk);
+    }
+    CHECK (allocs == 0, "%ld allocations", allocs);
+    std::printf ("  60 sessions with 192 connections, %ld allocations while processing\n", allocs);
+}
+
+static void testCpu()
+{
+    static const char* names[] = { "Eco", "Normal", "High", "Ultra" };
+    struct { const char* n; int aw, bm, c, f; } patches[] = { { "saw + FM + ladder", 2, 0, -1, 8 }, { "wavetable + PM + resonator", 6, 1, 0, 2 }, { "additive + sync + granular", 7, 4, 2, 1 }, { "spectral", 9, 1, 3, 1 } };
+    for (auto& t : patches)
+    {
+        std::printf ("  8 voices, 48 kHz, %-27s", t.n);
+        for (int q = 0; q < 4; ++q)
+        {
+            SynthEngine e; auto& p = e.params; p.setAllVoices (VP::aWave, t.aw); p.setAllVoices (VP::bMode, t.bm); p.setAllVoices (VP::bAmount, 0.4); p.setAllVoices (VP::aHarm, 0.5); p.setAllVoices (VP::fCut, 3000); p.setAllVoices (VP::fType, t.f); p.setAllVoices (VP::bLevel, 0.3);
+            if (t.c >= 0) { p.setAllVoices (VP::cType, t.c); p.setAllVoices (VP::cLevel, 0.5); }
+            p.global[GP::gQuality] = q; e.prepare (48000);
+            std::vector<Event> ev; for (int i = 0; i < 8; ++i) ev.push_back (on (40 + 5 * i));
+            render (e, 0.2, 48000, ev);
+            const auto t0 = std::chrono::steady_clock::now();
+            render (e, 2, 48000);
+            const double load = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / 2 * 100;
+            std::printf ("  %s %4.1f%%", names[q], load);
+            if (q == 1) CHECK (load < 100, "Normal must run in real time");
+        }
+        std::printf ("\n");
+    }
+    for (int wiresUsed : { 0, 16, 64, 128, 192 })
+    {
+        SynthEngine e; e.prepare (48000); Rng rng; rng.seed (5); auto m = randomWires (rng, ModPatch::kSlots);
+        for (int i = 0; i < ModPatch::kSlots; ++i) { auto& c = m.slots[(size_t) i]; c.on = i < wiresUsed; c.targetVoice = 0; c.amount *= 0.02; if (i % 8 && c.isAudioRate()) c.source = ModSrc::Lfo1; }
+        e.setModulation (m);
+        std::vector<Event> ev; for (int i = 0; i < 8; ++i) ev.push_back (on (40 + 5 * i));
+        e.params.setAllVoices (VP::aeSustain, 1); render (e, 0.2, 48000, ev);
+        const auto t0 = std::chrono::steady_clock::now(); render (e, 2, 48000);
+        std::printf ("  %3d connections to all 8 voices, Normal: %4.1f%%\n", wiresUsed, std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / 2 * 100);
+    }
+}
+
+int main (int argc, char** argv)
+{
+    struct { const char* name; void (*fn)(); } tests[] = {
+        { "parameter table", testParameterTable }, { "frequency accuracy", testFrequencyAccuracy }, { "oscillator output", testAllOscillatorTypes },
+        { "aliasing", testAliasing }, { "oscillator sync", testSync }, { "FM", testFm }, { "filter response", testFilterResponse }, { "filter resonance", testFilterResonance },
+        { "envelope timing", testEnvelopeTiming }, { "clicks", testClicks }, { "voice allocation and stealing", testAllocation }, { "MIDI", testMidi }, { "MPE", testMpe },
+        { "glide", testGlide }, { "stereo", testStereo }, { "independent voices", testIndependentVoices }, { "user wavetable", testUserWavetable },
+        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
+    for (auto& t : tests)
+    {
+        if (argc > 1 && ! std::strstr (t.name, argv[1])) continue;
+        gTest = t.name; const int before = gFailed;
+        std::printf ("%s\n", t.name); std::fflush (stdout);
+        const auto t0 = std::chrono::steady_clock::now();
+        t.fn();
+        std::printf ("  %s (%.1f s)\n", gFailed == before ? "passed" : "FAILED", std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count());
+    }
+    std::printf ("\n%d checks, %d failed\n", gChecks, gFailed);
+    return gFailed ? 1 : 0;
+}

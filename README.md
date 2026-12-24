@@ -1,0 +1,100 @@
+# Queen Elmyra Expanded
+
+Eight-voice, 24-oscillator experimental synthesizer. C++20, JUCE 9, CMake.
+Version 0.3.0: phases 1 (foundation), 2 (synthesis) and 3 (modulation) of 10.
+
+- `docs/IMPLEMENTATION_PLAN.md`: architecture, risks and all ten phases
+- `docs/PHASE_REPORT.md`: what works, what was tested, what remains
+
+## Build
+
+You need CMake 3.22 or newer and Git. JUCE 9.0.7 is downloaded automatically.
+To use your own copy, add `-DQEX_JUCE_DIR=/path/to/JUCE`.
+
+### macOS (Apple Silicon and Intel)
+
+Install Xcode from the App Store and open it once. Then:
+
+```
+cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+cmake --build build --config Release
+```
+
+This makes one universal plugin for both processors. For one processor only,
+use `arm64` or `x86_64` alone.
+
+### Windows x64
+
+Install Visual Studio 2022 with "Desktop development with C++". Then:
+
+```
+cmake -S . -B build -A x64
+cmake --build build --config Release
+```
+
+### Linux x64
+
+```
+sudo apt install build-essential cmake git libasound2-dev libx11-dev libxext-dev libxrandr-dev \
+     libxinerama-dev libxcursor-dev libxi-dev libfreetype-dev libfontconfig1-dev
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+```
+
+### All systems at once
+
+Push the project to GitHub. `.github/workflows/build.yml` builds and tests it on
+macOS, Windows and Linux. Download the results from the run's "Artifacts" section.
+
+## Install
+
+The results are in `build/QueenElmyraExpanded_artefacts/Release/`.
+
+| System | VST3 | AU |
+|---|---|---|
+| macOS | `~/Library/Audio/Plug-Ins/VST3/` | `~/Library/Audio/Plug-Ins/Components/` |
+| Windows | `C:\Program Files\Common Files\VST3\` | |
+| Linux | `~/.vst3/` | |
+
+Rescan plugins in your DAW afterwards. The builds are not signed. macOS may block
+a copy that you downloaded rather than built yourself.
+
+## Test
+
+```
+ctest --test-dir build -C Release --output-on-failure
+```
+
+| Test | Checks |
+|---|---|
+| `dsp` | The engine: about 2,000 checks at all six sample rates, plus CPU load |
+| `panel` | Every parameter has one working control; linked editing; patch files |
+| `vst3_host` | Loads the finished VST3 as a DAW does: sound, state, mono/stereo, 32/64-bit |
+
+`build/qex_render demo.wav` renders the starter patches to a file.
+
+To build only the engine and its tests, without JUCE: `-DQEX_BUILD_PLUGIN=OFF`.
+
+## Using the panel
+
+- **Edit all voices** is on by default, so the instrument behaves like a normal
+  polyphonic synth. Turn it off to give each voice its own sound.
+- **Copy to all** copies the selected voice to the other seven.
+- Dimmed controls have no effect with the current settings.
+- Point at a knob to see its value. Double-click to reset it.
+- **Serial** and **Hybrid** routing: each oscillator's Level sets how hard it
+  drives the next one.
+
+### Modulation page
+
+- Drag from a source to a destination, or click one and then the other.
+- Click a cable to edit it. Press Delete to remove it.
+- With **Edit all voices** off, new cables reach only the selected voice.
+- On any knob, right-click to connect a source.
+
+## Licensing
+
+JUCE 9 is available under AGPLv3 or a commercial license. Selling this plugin
+closed-source needs the commercial one. "Queen Elmyra" is the name of a product
+by Neutral Labs: get their permission or change `QEX_PRODUCT_NAME` in
+`CMakeLists.txt` before a public release.

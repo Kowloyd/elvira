@@ -1,0 +1,169 @@
+# Phase report
+
+Newest phase first. The limits and "not tested" lists of older phases still apply
+unless a newer phase says otherwise.
+
+# Phase 3: modulation (version 0.3.0)
+
+24 December 2026. Built and tested on Linux x64. **Still not compiled or run on
+macOS or Windows.**
+
+## Completed
+
+- **192 connections**, each with amount, offset, curve, slew, source scale,
+  destination scale, invert, polarity, source voice and target voice
+- **28 sources:** two LFOs per voice, two global LFOs, three envelopes, random,
+  sample & hold, note random, audio follower, velocity, key track, aftertouch, pitch
+  bend, mod wheel, MPE pressure, slide and pitch, clock, oscillators A, B and C,
+  voice output, four macros
+- **125 destinations:** every continuous parameter plus the pitch of each oscillator,
+  including LFO rate and depth, envelope times and global controls
+- **Cross-voice modulation:** any source of any voice can control any other voice
+- **Audio rate** for 16 destinations: pitch and phase of A and B, levels, pulse width,
+  table position, morph, harmonics, B amount, cutoff, resonance, voice level and pan
+- **LFOs:** ten shapes including a drawn one, 24 tempo divisions, delay, fade-in,
+  retrigger, unipolar, phase, offset
+- **Clock** from the host, MIDI clock or an internal tempo
+- **Modulation page:** patchbay with cables, connection list and editor, LFO display
+  with drawing, generators and macros
+- Right-click a knob to connect a source. An arc shows the modulated value.
+- Five new starter patches
+
+## Test results
+
+| Test | Result |
+|---|---|
+| All DSP checks | 1,985 passed, 0 failed |
+| Phase 2 demo rendered again without connections | identical file, bit for bit |
+| Every destination | moves when connected, returns when disconnected |
+| LFO rate at six sample rates | within 0.1 % |
+| Cross-voice audio-rate sidebands | within 0.3 dB of theory |
+| MIDI clock with jitter, 137 BPM | within 0.4 BPM |
+| 60 random sessions with all 192 connections | bounded, no memory allocated |
+| Panel and VST3 host checks | passed |
+
+The CPU figures vary between runs on the shared build server. In the last run,
+eight voices needed 17 % of a core without connections and 32 % with 192.
+
+## DSP decisions
+
+- All sources are calculated once per control block, at most 32 samples (0.7 ms at
+  48 kHz), and used in the next one. This makes cross-voice loops independent of
+  voice order. Values are ramped, not stepped.
+- An oscillator that modulates its own voice acts with one oversampled sample of
+  delay. Between voices the delay is 32 samples.
+- Tempo-synced LFOs without retrigger are calculated from song position. They sound
+  the same each time a passage is played.
+- Frequencies and times are modulated in octaves, other values linearly.
+- The patch reaches the audio thread through a lock-free triple buffer.
+
+## Known limits
+
+- Oscillator C pitch, and destinations outside the 16 above, follow audio signals at
+  the control rate only.
+- Menus and switches cannot be modulated. Switching them arrives with morphing.
+- A voice accepts at most 48 audio-rate connections. Further ones run at control rate.
+- The audio follower listens to its own voice. The plugin has no external input.
+- Effect destinations arrive with phase 5 and sequencer sources with phase 4.
+
+## New and modified files
+
+New: `Source/Modulation/*`, `Source/GUI/ModPage.*`. Modified: `Parameters.h`,
+`SynthEngine.*`, `Voice.*`, `MidiState.h`, `StarterPatches.*`, `PluginProcessor.*`,
+`PluginEditor.*`, `Controls.h`, tests, tools and `CMakeLists.txt`.
+
+# Phases 1 and 2
+
+24 December 2026, version 0.2.0. Built and tested on Linux x64 with GCC 13.
+The code also passes a Clang syntax check. **It has not yet been compiled or run on
+macOS or Windows, and the AU has not been built.** That needs those systems.
+
+## Phase 1, foundation
+
+- CMake project; VST3 and Standalone on all systems, AU added on macOS
+- DSP engine as a separate library without JUCE
+- 120 parameters per voice x 8, plus 15 global: 975, all automatable
+- Poly, Mono and Unison; 1-8 voices; four stealing rules; three note priorities
+- Velocity, pitch bend, mod wheel, sustain pedal, channel and polyphonic pressure
+- MPE: per-note pitch, pressure and slide (lower zone, master channel 1)
+- Complete state in the host project, patch files, 10 starter patches
+- 32-bit and 64-bit host buffers, mono and stereo output
+
+## Phase 2, synthesis
+
+- **Oscillator A:** ten shapes, five factory wavetables, WAV import, band-limited sync
+- **Oscillator B:** linear, exponential and phase modulation, ring, sync, cross and
+  table modulation, all at audio rate, with its own modulation rate
+- **Oscillator C:** resonator, five noises, granular (including live oscillator A),
+  spectral, feedback, additive
+- Four routings and four direct oscillator links
+- Ten filter types built on four different models
+- Three envelopes per voice: ADSR/ADR, retrigger, legato, loop, invert
+- Glide, four quality modes (1x, 2x, 4x and 8x oversampling)
+- Working 1200 x 850 panel, 75-150 %
+
+## Test results
+
+| Test | Result |
+|---|---|
+| DSP checks | 1,278 passed, 0 failed |
+| Pitch error, 126 cases, six sample rates | below 0.1 cent |
+| Worst alias, saw at 2.8 kHz | -80 dB (Eco) to -82 dB (Ultra) |
+| All feedback paths at maximum, 20 s, 24 combinations | bounded, no DC |
+| 180 random sessions with random patches, notes and block sizes | bounded, no memory allocated while processing |
+| Memory and undefined-behaviour checker | clean on the tests run with it |
+| Finished VST3 loaded in a test host | passed at six sample rates; state restored exactly |
+
+CPU, 8 voices at 48 kHz, share of one core of the build server:
+
+| Patch | Eco | Normal | High | Ultra |
+|---|---|---|---|---|
+| Saw + FM + ladder | 8 % | 13 % | 20 % | 35 % |
+| Wavetable + PM + resonator | 9 % | 16 % | 26 % | 46 % |
+| Additive + sync + granular | 9 % | 16 % | 26 % | 48 % |
+| Spectral | 12 % | 16 % | 26 % | 47 % |
+
+Not tested: real DAWs, `pluginval`, `auval`, MIDI hardware, runs longer than 20 s,
+and listening by a person.
+
+## DSP decisions
+
+- **One oversampled block per voice** holds oscillators, drive and filter. It is
+  capped at 384 kHz, so Ultra means 8x at 48 kHz but 2x at 192 kHz.
+- **Sync** corrects the step at its exact position between samples.
+- **Phase modulation** is tested against theory: the first three sidebands match
+  their Bessel-function values within 0.3 dB.
+- **Resonator** uses rotating modes, which stay stable while the pitch moves.
+- **Spectral** spreads its FFT over the hop. A first version peaked at 142 % of a
+  256-sample buffer; it now stays near a third.
+- **Stolen voices** fade for 3 ms before the new note, which avoids clicks.
+- The output is exactly linear below -2 dBFS. Above that a soft limiter protects
+  against overload.
+
+## Known limits
+
+- The panel is a working panel, not the final design of section 24.
+- The resonator is a modal model with 12 modes. The ladder filter uses a one-step
+  estimate for its nonlinearity.
+- Glide applies to the whole voice, not to each oscillator.
+- The modulation envelope has ten fixed targets until the matrix arrives.
+- The wavetable editor belongs to phase 7. Import works now.
+- This Linux build has no ALSA audio in the standalone app, because the headers
+  were missing on the build server. The VST3 is not affected.
+
+## Remaining
+
+Phases 4 to 10: sequencers and arpeggiator; effects, feedback and routing; drone, chord, microtonal, morph and randomize; final
+interface; 300 presets; optimization; release builds.
+
+## Source files (all new)
+
+| Folder | Content |
+|---|---|
+| `Source/Core` | Parameters, engine, decimator, math and FFT |
+| `Source/Oscillators` | A, B, C and the wavetable, resonator, granular and spectral engines |
+| `Source/Voices` | Voice, allocator, filter, envelope |
+| `Source/MIDI` | Controllers and MPE |
+| `Source/Presets` | Starter patches |
+| `Source/Plugin`, `Source/GUI` | JUCE processor, panel, drawn controls |
+| `Tests`, `Tools` | DSP tests, host check, panel check, demo renderer |
