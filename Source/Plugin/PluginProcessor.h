@@ -2,7 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Core/SynthEngine.h"
 
-class QexProcessor final : public juce::AudioProcessor
+class QexProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
     QexProcessor();
@@ -20,7 +20,7 @@ public:
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
+    bool producesMidi() const override { return true; }
     bool supportsMPE() const override { return true; }
     double getTailLengthSeconds() const override { return 30.0; }
     int getNumPrograms() override { return 1; }
@@ -45,6 +45,12 @@ public:
     qe::ModPatch mods;
     void commitModulation (bool tellHost = true);
     int modVersion = 0;   // counts changes, so views know when to refresh
+
+    // Sequences: edit the copy, then call commitSequences().
+    qe::SequencePatch sequences;
+    void commitSequences (bool tellHost = true);
+    int seqVersion = 0;
+    void setRecording (int sequence);   // -1 stops
     const qe::SynthEngine& live() const { return engine; }
     void setViewedVoice (int v) { engine.viewedVoice = v; }
     juce::String patchName { "Init" };
@@ -64,6 +70,9 @@ private:
     void setUserFrames (std::vector<float> samples, int frameSize);
     juce::ValueTree createState();
     void applyState (const juce::ValueTree&);
+    juce::ValueTree sequencesToTree() const;
+    void sequencesFromTree (const juce::ValueTree&);
+    void timerCallback() override;
     juce::ValueTree modsToTree() const;
     void modsFromTree (const juce::ValueTree&);
 
@@ -76,6 +85,7 @@ private:
 
     std::vector<double> scratchL, scratchR;
     std::vector<qe::Event> events;
+    juce::MidiBuffer midiOutput;
     std::atomic<bool> resetRequested { false };
     int reportedLatency = -1;
 

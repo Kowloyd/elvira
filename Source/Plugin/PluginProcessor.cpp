@@ -5,7 +5,7 @@
 
 using namespace qe;
 
-static constexpr int kStateVersion = 2;   // 2: adds modulation connections and drawn LFO shapes
+static constexpr int kStateVersion = 3;   // 2: modulation connections, drawn LFO shapes. 3: sequences
 
 static std::unique_ptr<juce::RangedAudioParameter> makeParameter (const ParamDef& d, const juce::String& id, const juce::String& name)
 {
@@ -61,9 +61,10 @@ QexProcessor::QexProcessor()
         globalRaw[(size_t) i] = apvts.getRawParameterValue (globalParams[(size_t) i].id);
     }
     events.reserve (4096);
+    midiOutput.ensureSize (32768);
 }
 
-QexProcessor::~QexProcessor() { latencyUpdate.cancelPendingUpdate(); }
+QexProcessor::~QexProcessor() { stopTimer(); latencyUpdate.cancelPendingUpdate(); }
 
 bool QexProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
@@ -129,6 +130,13 @@ void QexProcessor::render (juce::AudioBuffer<T>& buffer, juce::MidiBuffer& midi)
             else if (m.isController())        events.push_back ({ Event::Controller, off, ch, m.getControllerNumber(), m.getControllerValue() / 127.0 });
         }
         engine.process (scratchL.data(), scratchR.data(), n, events.data(), (int) events.size());
+        for (int i = 0; i < engine.midiOutCount(); ++i)
+        {
+            const auto& e = engine.midiOut()[i];
+            const auto m = e.type == Event::NoteOn ? juce::MidiMessage::noteOn (e.channel + 1, e.number, (juce::uint8) juce::jlimit (1, 127, juce::roundToInt (e.value * 127)))
+                                                   : juce::MidiMessage::noteOff (e.channel + 1, e.number);
+            midiOutput.addEvent (m, start + e.offset);
+        }
 
         if (buffer.getNumChannels() == 1)
             for (int i = 0; i < n; ++i) buffer.setSample (0, start + i, (T) (0.5 * (scratchL[(size_t) i] + scratchR[(size_t) i])));
@@ -144,9 +152,10 @@ void QexProcessor::render (juce::AudioBuffer<T>& buffer, juce::MidiBuffer& midi)
         for (int i = 0; i < n; ++i) { scope[(size_t) p].store ((float) (0.5 * (scratchL[(size_t) i] + scratchR[(size_t) i])), std::memory_order_relaxed); p = (p + 1) % scopeSize; }
         scopePos.store (p, std::memory_order_release);
         start += n;
-        if (start < total) engine.setTransport (engine.getClock().bpm(), engine.getClock().beats(), false);   // the next chunk continues from here
+        engine.continueTransport();   // a following chunk starts where this one ended
     }
-    midi.clear();
+    midi.swapWith (midiOutput);
+    midiOutput.clear();
 
     const int latency = juce::roundToInt (engine.latencySamples());
     if (latency != reportedLatency) { reportedLatency = latency; latencyUpdate.value = latency; latencyUpdate.triggerAsyncUpdate(); }
@@ -167,10 +176,12 @@ void QexProcessor::loadStarterPatch (int index)
     for (int v = 0; v < kNumVoices; ++v)
         for (int i = 0; i < VP::count; ++i) setValue (voiceParam (v, i), s.voice[(size_t) v][(size_t) i]);
     for (int i = 0; i < GP::count; ++i)
-        if (i != GP::gQuality && i != GP::gMpe && i != GP::gTune && i != GP::gBend && i != GP::gMpeBend && i != GP::gClock && i != GP::gBpm)   // setup, not sound
+        if (i != GP::gQuality && i != GP::gMpe && i != GP::gTune && i != GP::gBend && i != GP::gMpeBend && i != GP::gClock && i != GP::gBpm && i != GP::gPlay && i != GP::gFollow && i != GP::gMidiOut)   // setup, not sound
             setValue (globalParam (i), s.global[(size_t) i]);
     mods = patchWiring (bank[(size_t) index]);
     commitModulation();
+    sequences = bank[(size_t) index].sequences ? bank[(size_t) index].sequences() : SequencePatch();
+    commitSequences();
     patchName = bank[(size_t) index].name;
 }
 
@@ -179,6 +190,65 @@ void QexProcessor::commitModulation (bool tellHost)
     ++modVersion;
     engine.setModulation (mods);
     if (tellHost) updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void QexProcessor::commitSequences (bool tellHost)
+{
+    ++seqVersion;
+    engine.setSequences (sequences);
+    if (tellHost) updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void QexProcessor::setRecording (int s)
+{
+    engine.recordSequence = s;
+    if (s >= 0) startTimerHz (30); else if (isTimerRunning()) { timerCallback(); stopTimer(); }
+}
+
+// Moves recorded notes from the audio thread into the sequence.
+void QexProcessor::timerCallback()
+{
+    SynthEngine::Recorded r; bool any = false;
+    while (engine.popRecorded (r))
+    {
+        auto& s = sequences.seq[(size_t) r.sequence].steps[(size_t) r.step];
+        s.on = s.gate = true; s.note = r.note; s.velocity = r.velocity; s.length = r.length; s.pitch = 0; any = true;
+    }
+    if (any) commitSequences();
+}
+
+// One line of text per step: flags, note, pitch, length, velocity, probability, value, ratchet.
+juce::ValueTree QexProcessor::sequencesToTree() const
+{
+    juce::ValueTree t ("SEQUENCES");
+    for (auto& q : sequences.seq)
+    {
+        juce::StringArray lines;
+        for (auto& s : q.steps)
+            lines.add (juce::String ((s.on ? 1 : 0) | (s.gate ? 2 : 0) | (s.accent ? 4 : 0) | (s.glide ? 8 : 0)) + " " + juce::String (s.note) + " " + juce::String (s.pitch, 5) + " " + juce::String (s.length, 5) + " "
+                       + juce::String (s.velocity, 5) + " " + juce::String (s.probability, 5) + " " + juce::String (s.mod, 5) + " " + juce::String (s.ratchet));
+        juce::ValueTree c ("SEQUENCE"); c.setProperty ("steps", lines.joinIntoString (";"), nullptr); t.appendChild (c, nullptr);
+    }
+    return t;
+}
+
+void QexProcessor::sequencesFromTree (const juce::ValueTree& t)
+{
+    sequences = SequencePatch();
+    for (int i = 0; i < juce::jmin (8, t.getNumChildren()); ++i)
+    {
+        const auto lines = juce::StringArray::fromTokens (t.getChild (i)["steps"].toString(), ";", "");
+        for (int k = 0; k < juce::jmin (kMaxSteps, lines.size()); ++k)
+        {
+            const auto f = juce::StringArray::fromTokens (lines[k], " ", "");
+            if (f.size() < 8) continue;
+            auto num = [&f] (int n, float lo, float hi) { const float v = f[n].getFloatValue(); return std::isfinite (v) ? juce::jlimit (lo, hi, v) : lo; };
+            auto& s = sequences.seq[(size_t) i].steps[(size_t) k]; const int flags = f[0].getIntValue();
+            s.on = flags & 1; s.gate = flags & 2; s.accent = flags & 4; s.glide = flags & 8;
+            s.note = juce::jlimit (0, 127, f[1].getIntValue()); s.pitch = num (2, -1, 1); s.length = num (3, 0, 1); s.velocity = num (4, 0, 1); s.probability = num (5, 0, 1); s.mod = num (6, -1, 1); s.ratchet = juce::jlimit (1, 8, f[7].getIntValue());
+        }
+    }
+    commitSequences (false);
 }
 
 juce::ValueTree QexProcessor::modsToTree() const
@@ -233,7 +303,7 @@ void QexProcessor::copyVoiceToAll (int voice)
 {
     for (int v = 0; v < kNumVoices; ++v)
         if (v != voice)
-            for (int i = 0; i < VP::count; ++i) voiceParam (v, i)->setValueNotifyingHost (voiceParam (voice, i)->getValue());
+            for (int i = 0; i < VP::sqOn; ++i) voiceParam (v, i)->setValueNotifyingHost (voiceParam (voice, i)->getValue());   // the sound, not the sequence
 }
 
 void QexProcessor::setUserFrames (std::vector<float> samples, int frameSize)
@@ -275,6 +345,8 @@ juce::ValueTree QexProcessor::createState()
     state.removeProperty ("userTable", nullptr);
     while (state.getChildWithName ("MODULATION").isValid()) state.removeChild (state.getChildWithName ("MODULATION"), nullptr);
     state.appendChild (modsToTree(), nullptr);
+    while (state.getChildWithName ("SEQUENCES").isValid()) state.removeChild (state.getChildWithName ("SEQUENCES"), nullptr);
+    state.appendChild (sequencesToTree(), nullptr);
     if (! userSamples.empty())
     {
         const juce::MemoryBlock raw (userSamples.data(), userSamples.size() * sizeof (float));
@@ -291,6 +363,7 @@ void QexProcessor::applyState (const juce::ValueTree& state)
     for (auto* p : getParameters()) p->setValueNotifyingHost (p->getDefaultValue());
     apvts.replaceState (state);
     modsFromTree (state.getChildWithName ("MODULATION"));
+    sequencesFromTree (state.getChildWithName ("SEQUENCES"));
     patchName = state.getProperty ("patchName", "Init").toString();
     juce::MemoryBlock raw;
     if (state.hasProperty ("userTable") && raw.fromBase64Encoding (state["userTable"].toString()) && raw.getSize() >= 64 && raw.getSize() <= 64 * 2048 * sizeof (float))

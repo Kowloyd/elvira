@@ -25,6 +25,8 @@ public:
 
     // fresh: reset phases. Otherwise pitch changes in place (mono, unison, same-note repeats).
     void noteOn (int note, int channel, double velocity, bool fresh, bool overlapped, double glideFrom);
+    // Fraction of a semitone for the next note, and a slide even when Glide Mode is off.
+    void setNoteOptions (double offset, bool slide) { noteOffset = offset; forceSlide = slide; }
     // Reads the settings that act at note start. Call before noteOn().
     void latch (const Values&);
     void noteOff() { if (pending.active) pending.released = true; else { gate = false; amp.noteOff(); filt.noteOff(); mod.noteOff(); } }
@@ -94,6 +96,8 @@ private:
     std::array<double, AudioTarget::count> slowMod {};   // audio-rate input to per-sample controls
     bool tapsDirty = false;
     unsigned startCount = 0;
+    double noteOffset = 0;
+    bool forceSlide = false;
     double lastA = 0, lastC = 0, bLfo = 0, dcCoef = 0.999, freqC = 100;
     double exprBend = 0, exprPress = 0, exprSlide = 0, exprWheel = 0;
 };

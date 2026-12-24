@@ -62,10 +62,11 @@ void Voice::begin (int n, int ch, double vel, bool fresh, bool overlapped, doubl
 {
     note = n; channel = ch; velocity = std::pow (clamp (vel, 0.0, 1.0), 1.4);
     pending.active = false; stealGain = 1; polyPressure = 0;
-    targetPitch = n;
+    targetPitch = n + noteOffset;
 
-    const int mode = (int) cur[VP::glideMode];
-    const double time = cur[VP::glide];
+    const int mode = forceSlide ? 1 : (int) cur[VP::glideMode];
+    const double time = forceSlide ? std::max (cur[VP::glide], 0.03) : cur[VP::glide];
+    forceSlide = false;
     if (mode != 0 && time > 0.001 && glideFrom >= 0 && (mode == 1 || overlapped))
     {
         pitch = fresh ? glideFrom : pitch;

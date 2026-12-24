@@ -13,13 +13,19 @@ public:
     void prepare (double sampleRate) noexcept { fs = sampleRate; reset(); }
     void reset() noexcept { beat = 0; now = 0; ticks = -1; history = 0; midiRunning = false; }
 
+    // Between parts of one host block: the host position is where the last part ended.
+    void continueHost() noexcept { hostPpq = beat; }
+    bool isHostPlaying() const noexcept { return source == Host && hostPlaying; }
+    bool isRunning() const noexcept { return source == Host ? hostPlaying : source == Midi && midiRunning; }
+    unsigned jumps() const noexcept { return jumpCount; }   // grows when the position moves unexpectedly
+
     // Host position at the start of the next audio block.
     void setHost (double bpm, double ppq, bool isPlaying) noexcept { hostBpm = clamp (bpm, 1.0, 1000.0); hostPpq = ppq; hostPlaying = isPlaying; }
 
     void beginBlock (int src, double internalBpm) noexcept
     {
         source = src;
-        if (source == Host)          { tempo = hostBpm; if (hostPlaying) beat = hostPpq; }
+        if (source == Host)          { tempo = hostBpm; if (hostPlaying) { if (std::abs (hostPpq - beat) > 0.02) ++jumpCount; beat = hostPpq; } }
         else if (source == Internal) tempo = internalBpm;
         else                         tempo = midiBpm;
     }
@@ -40,7 +46,7 @@ public:
         if (midiRunning) ++ticks;
         if (source == Midi) { tempo = midiBpm; if (midiRunning) beat = ticks / 24.0; }
     }
-    void midiStart() noexcept    { ticks = -1; midiRunning = true; history = 0; }   // the next tick is beat zero
+    void midiStart() noexcept    { ticks = -1; midiRunning = true; history = 0; ++jumpCount; if (source == Midi) beat = 0; }   // the next tick is beat zero
     void midiContinue() noexcept { midiRunning = true; history = 0; }
     void midiStop() noexcept     { midiRunning = false; }
 
@@ -68,6 +74,7 @@ private:
     std::array<double, kHistory> times {};
     double fs = 48000, beat = 0, tempo = 120, hostBpm = 120, hostPpq = 0, midiBpm = 120, now = 0;
     long long ticks = -1;
+    unsigned jumpCount = 0;
     int history = 0, head = 0, source = Host;
     bool hostPlaying = false, midiRunning = false;
 };

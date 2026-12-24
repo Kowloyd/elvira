@@ -9,7 +9,7 @@ struct ModSrc
 {
     enum : int { None, Lfo1, Lfo2, GLfo1, GLfo2, AmpEnv, FilterEnv, ModEnv, Random, SampleHold, NoteRandom, Follower,
                  Velocity, KeyTrack, Aftertouch, PitchBend, ModWheel, MpePressure, MpeSlide, MpePitch, Clock,
-                 OscA, OscB, OscC, VoiceOut, Macro1, Macro2, Macro3, Macro4, count };
+                 OscA, OscB, OscC, VoiceOut, Macro1, Macro2, Macro3, Macro4, SeqMod, SeqNote, SeqGate, SeqAccent, count };
 };
 struct ModSourceDef { const char* id; const char* name; bool bipolar; };
 extern const std::array<ModSourceDef, ModSrc::count> modSources;

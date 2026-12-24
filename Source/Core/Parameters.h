@@ -162,7 +162,26 @@ struct ParamDef
     X(shSource,  "sh_source",  "S&H Input", 0, 7, 0, 0, "", Kind::Choice, "Noise|LFO 1|LFO 2|Mod Env|Osc A|Osc B|Osc C|Voice Out") \
     X(shRate,    "sh_rate",    "S&H Rate", 0.02, 100, 4, 4, "Hz", Kind::Float, "") \
     X(folAttack, "fol_attack", "Follower Attack", 0.001, 1, 0.01, 0.05, "s", Kind::Float, "") \
-    X(folRelease,"fol_release","Follower Release", 0.005, 5, 0.2, 0.3, "s", Kind::Float, "")
+    X(folRelease,"fol_release","Follower Release", 0.005, 5, 0.2, 0.3, "s", Kind::Float, "") \
+    /* Sequencer of this voice (version 0.4) */ \
+    X(sqOn,      "sq_on",      "Seq On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(sqMode,    "sq_mode",    "Seq Mode", 0, 6, 0, 0, "", Kind::Choice, "Forward|Reverse|Ping Pong|Random|Pendulum|Euclidean|Polymetric") \
+    X(sqLength,  "sq_length",  "Seq Length", 1, 32, 16, 0, "", Kind::Int, "") \
+    X(sqDiv,     "sq_div",     "Seq Division", 0, 23, 15, 0, "", Kind::Choice, QE_DIVISIONS) \
+    X(sqSync,    "sq_sync",    "Seq Tempo Sync", 0, 1, 1, 0, "", Kind::Bool, "") \
+    X(sqRate,    "sq_rate",    "Seq Free Rate", 0.05, 50, 4, 4, "Hz", Kind::Float, "") \
+    X(sqSwing,   "sq_swing",   "Seq Swing", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(sqProb,    "sq_prob",    "Seq Probability", 0, 1, 1, 0, "", Kind::Float, "") \
+    X(sqSkip,    "sq_skip",    "Seq Random Skip", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(sqVar,     "sq_var",     "Seq Variation", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(sqGate,    "sq_gate",    "Seq Gate Scale", 0.05, 2, 1, 0, "x", Kind::Float, "") \
+    X(sqRepeat,  "sq_repeat",  "Seq Step Repeat", 1, 8, 1, 0, "", Kind::Int, "") \
+    X(sqTrans,   "sq_trans",   "Seq Transpose", -36, 36, 0, 0, "st", Kind::Int, "") \
+    X(sqPulses,  "sq_pulses",  "Seq Pulses", 1, 32, 5, 0, "", Kind::Int, "") \
+    X(sqRotate,  "sq_rotate",  "Seq Rotate", 0, 31, 0, 0, "", Kind::Int, "") \
+    X(sqTarget,  "sq_target",  "Seq Plays", 0, 9, 0, 0, "", Kind::Choice, "Own voice|Voice 1|Voice 2|Voice 3|Voice 4|Voice 5|Voice 6|Voice 7|Voice 8|Free voices") \
+    X(sqKeys,    "sq_keys",    "Seq Keyboard", 0, 2, 0, 0, "", Kind::Choice, "Ignore|Transpose|Gate + Transpose") \
+    X(vArp,      "v_arp",      "In Arpeggiator", 0, 1, 1, 0, "", Kind::Bool, "")
 
 #define QE_GLOBAL_PARAMS(X) \
     X(gMode,     "g_mode",      "Play Mode", 0, 2, 0, 0, "", Kind::Choice, "Poly|Mono|Unison") \
@@ -187,7 +206,28 @@ struct ParamDef
     X(gMacro3,   "g_macro3",    "Macro 3", 0, 1, 0, 0, "", Kind::Float, "") \
     X(gMacro4,   "g_macro4",    "Macro 4", 0, 1, 0, 0, "", Kind::Float, "") \
     QE_LFO_PARAMS(X, gl1, "g_l1", "Global LFO 1", 0.1) \
-    QE_LFO_PARAMS(X, gl2, "g_l2", "Global LFO 2", 0.5)
+    QE_LFO_PARAMS(X, gl2, "g_l2", "Global LFO 2", 0.5) \
+    X(gPlay,     "g_play",      "Sequencer Play", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(gFollow,   "g_follow",    "Sequencer Follows Host", 0, 1, 1, 0, "", Kind::Bool, "") \
+    X(gMidiOut,  "g_midi_out",  "MIDI Output", 0, 2, 0, 0, "", Kind::Choice, "Off|Arpeggiator|Arp + Sequencers") \
+    X(arOn,      "ar_on",       "Arp On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(arMode,    "ar_mode",     "Arp Mode", 0, 6, 0, 0, "", Kind::Choice, "Up|Down|Up/Down|Random|As Played|Chord|Order Random") \
+    X(arDiv,     "ar_div",      "Arp Division", 0, 23, 15, 0, "", Kind::Choice, QE_DIVISIONS) \
+    X(arSync,    "ar_sync",     "Arp Tempo Sync", 0, 1, 1, 0, "", Kind::Bool, "") \
+    X(arRate,    "ar_rate",     "Arp Free Rate", 0.05, 50, 8, 4, "Hz", Kind::Float, "") \
+    X(arOct,     "ar_oct",      "Arp Octaves", 1, 4, 1, 0, "", Kind::Int, "") \
+    X(arGate,    "ar_gate",     "Arp Gate", 0.02, 1, 0.5, 0, "", Kind::Float, "") \
+    X(arSwing,   "ar_swing",    "Arp Swing", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(arAccent,  "ar_accent",   "Arp Accent Every", 0, 16, 0, 0, "", Kind::Int, "") \
+    X(arVel,     "ar_vel",      "Arp Velocity", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(arProb,    "ar_prob",     "Arp Probability", 0, 1, 1, 0, "", Kind::Float, "") \
+    X(arRatchet, "ar_ratchet",  "Arp Ratchet", 1, 8, 1, 0, "", Kind::Int, "") \
+    X(arRepeat,  "ar_repeat",   "Arp Note Repeat", 1, 8, 1, 0, "", Kind::Int, "") \
+    X(arBack,    "ar_back",     "Arp Direction", 0, 1, 0, 0, "", Kind::Choice, "Normal|Backward") \
+    X(arHold,    "ar_hold",     "Arp Hold", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(arLatch,   "ar_latch",    "Arp Latch", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(arTrans,   "ar_trans",    "Arp Transpose", -36, 36, 0, 0, "st", Kind::Int, "") \
+    X(arSeq,     "ar_seq",      "Arp From Sequencer 1", 0, 2, 0, 0, "", Kind::Choice, "Off|Transpose|Rhythm")
 // clang-format on
 
 #define QE_ENUM(e, ...) e,

@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(QEX_PRODUCT_NAME "Queen Elmyra Expanded" CACHE STRING "Name shown by hosts")
 set(QEX_COMPANY_NAME "Independent" CACHE STRING "Manufacturer shown by hosts")
 
-project(QueenElmyraExpanded VERSION 0.3.0 LANGUAGES C CXX)
+project(QueenElmyraExpanded VERSION 0.4.0 LANGUAGES C CXX)
 
 option(QEX_BUILD_PLUGIN "Build VST3 / AU / Standalone (needs JUCE)" ON)
 option(QEX_BUILD_TESTS  "Build the DSP tests and tools" ON)
@@ -42,6 +42,10 @@ if(QEX_BUILD_TESTS)
 
     add_executable(qex_render Tools/RenderDemo.cpp)
     target_link_libraries(qex_render PRIVATE qex_dsp)
+    if(MSVC)   # several 0.7 MB engines live on the stack; the Windows default is 1 MB
+        target_link_options(qex_tests PRIVATE /STACK:33554432)
+        target_link_options(qex_render PRIVATE /STACK:33554432)
+    endif()
 endif()
 
 # ---- Plugin ----------------------------------------------------------------
@@ -68,7 +72,7 @@ if(QEX_BUILD_PLUGIN)
         FORMATS ${QEX_FORMATS}
         IS_SYNTH TRUE
         NEEDS_MIDI_INPUT TRUE
-        NEEDS_MIDI_OUTPUT FALSE
+        NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -77,7 +81,8 @@ if(QEX_BUILD_PLUGIN)
     target_sources(QueenElmyraExpanded PRIVATE
         Source/Plugin/PluginProcessor.cpp
         Source/Plugin/PluginEditor.cpp
-        Source/GUI/ModPage.cpp)
+        Source/GUI/ModPage.cpp
+        Source/GUI/SeqPage.cpp)
 
     set(QEX_JUCE_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
     if(UNIX AND NOT APPLE)

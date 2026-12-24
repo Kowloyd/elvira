@@ -9,7 +9,8 @@ const std::array<ModSourceDef, ModSrc::count> modSources { {
     { "velocity", "Velocity", false }, { "key", "Key track", true }, { "aftertouch", "Aftertouch", false }, { "bend", "Pitch bend", true }, { "wheel", "Mod wheel", false },
     { "mpe_pressure", "MPE pressure", false }, { "mpe_slide", "MPE slide", false }, { "mpe_pitch", "MPE pitch", true }, { "clock", "Clock", false },
     { "osc_a", "Osc A", true }, { "osc_b", "Osc B", true }, { "osc_c", "Osc C", true }, { "voice_out", "Voice out", true },
-    { "macro1", "Macro 1", false }, { "macro2", "Macro 2", false }, { "macro3", "Macro 3", false }, { "macro4", "Macro 4", false } } };
+    { "macro1", "Macro 1", false }, { "macro2", "Macro 2", false }, { "macro3", "Macro 3", false }, { "macro4", "Macro 4", false },
+    { "seq_mod", "Seq value", true }, { "seq_note", "Seq note", true }, { "seq_gate", "Seq gate", false }, { "seq_accent", "Seq accent", false } } };
 
 bool ModDst::valid (int d)
 {

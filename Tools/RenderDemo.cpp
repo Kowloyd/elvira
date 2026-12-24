@@ -27,7 +27,7 @@ int main (int argc, char** argv)
     for (auto& part : parts)
     {
         SynthEngine e;
-        for (auto& p : starterPatches()) if (std::strcmp (p.name, part.patch) == 0) { applyPatch (p, e.params); e.setModulation (patchWiring (p)); }
+        for (auto& p : starterPatches()) if (std::strcmp (p.name, part.patch) == 0) { applyPatch (p, e.params); e.setModulation (patchWiring (p)); if (p.sequences) e.setSequences (p.sequences()); }
         e.params.global[GP::gQuality] = 2;
         e.prepare (fs);
         std::vector<Event> ev;

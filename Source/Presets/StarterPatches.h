@@ -1,5 +1,6 @@
 #pragma once
 #include "../Modulation/ModTypes.h"
+#include "../Sequencer/SequenceData.h"
 #include <string>
 #include <vector>
 
@@ -12,9 +13,10 @@ struct Patch
     const char* name;
     std::vector<Setting> voice;    // applied to all eight voices
     std::vector<Setting> global;
-    std::vector<std::array<Setting, 1>> perVoice {};   // entry i applies to voice i
+    std::vector<std::vector<Setting>> perVoice {};   // entry i applies to voice i
     struct Wire { int source; const char* dest; double amount; int from = 0, to = 0; double slew = 0; };
     std::vector<Wire> wires {};
+    SequencePatch (*sequences)() = nullptr;
 };
 
 const std::vector<Patch>& starterPatches();

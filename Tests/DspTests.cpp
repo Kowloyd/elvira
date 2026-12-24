@@ -109,7 +109,7 @@ static void testParameterTable()
     {
         for (auto& s : p.voice)  { const int i = findVoiceParam (s.id);  CHECK (i >= 0 && s.value >= voiceParams[(size_t) i].min && s.value <= voiceParams[(size_t) i].max, "%s: %s", p.name, s.id); }
         for (auto& s : p.global) { const int i = findGlobalParam (s.id); CHECK (i >= 0 && s.value >= globalParams[(size_t) i].min && s.value <= globalParams[(size_t) i].max, "%s: %s", p.name, s.id); }
-        for (auto& s : p.perVoice) CHECK (findVoiceParam (s[0].id) >= 0, "%s: %s", p.name, s[0].id);
+        for (auto& v : p.perVoice) for (auto& s : v) CHECK (findVoiceParam (s.id) >= 0, "%s: %s", p.name, s.id);
     }
 }
 
@@ -510,7 +510,7 @@ static void testStarterPatches()
 {
     for (auto& p : starterPatches())
     {
-        SynthEngine e; applyPatch (p, e.params); e.prepare (48000); e.setModulation (patchWiring (p));
+        SynthEngine e; applyPatch (p, e.params); e.prepare (48000); e.setModulation (patchWiring (p)); if (p.sequences) { e.setSequences (p.sequences()); e.params.global[GP::gPlay] = 1; }
         for (auto& w : p.wires) CHECK (ModDst::fromId (w.dest) >= 0, "%s: %s", p.name, w.dest);
         const auto a = render (e, 4, 48000, { on (48, 0, 48000, 0.8), on (55, 0, 48000, 0.8), on (63, 0, 48000, 0.8) });
         const double loud = dB (a.rms (0, 144000));
@@ -714,6 +714,205 @@ static void testModulationStress()
     std::printf ("  60 sessions with 192 connections, %ld allocations while processing\n", allocs);
 }
 
+//==============================================================================
+struct Note { long at; bool on; int note, channel; double velocity; };
+
+// Plays the engine like a host with a running transport, and collects its MIDI output.
+static std::vector<Note> playHost (SynthEngine& e, double seconds, double fs, double bpm, double startBeat, const std::function<int()>& blockSize, bool playing = true, std::vector<Event> keys = {}, Audio* audio = nullptr)
+{
+    std::vector<Note> out; long pos = 0; const long total = (long) (seconds * fs); std::vector<double> l (8192), r (8192); size_t k = 0;
+    while (pos < total)
+    {
+        const int n = (int) std::min<long> (blockSize(), total - pos);
+        std::vector<Event> ev; while (k < keys.size() && keys[k].offset < pos + n) { auto x = keys[k++]; x.offset -= (int) pos; ev.push_back (x); }
+        e.setTransport (bpm, startBeat + (double) pos * bpm / 60 / fs, playing);
+        e.process (l.data(), r.data(), n, ev.data(), (int) ev.size());
+        for (int i = 0; i < e.midiOutCount(); ++i) { const auto& m = e.midiOut()[i]; out.push_back ({ pos + m.offset, m.type == Event::NoteOn, m.number, m.channel, m.value }); }
+        if (audio) { audio->l.insert (audio->l.end(), l.begin(), l.begin() + n); audio->r.insert (audio->r.end(), r.begin(), r.begin() + n); }
+        pos += n;
+    }
+    return out;
+}
+static std::vector<Note> onsets (const std::vector<Note>& v) { std::vector<Note> o; for (auto& n : v) if (n.on) o.push_back (n); return o; }
+static void seqSetup (SynthEngine& e, int seq, int length = 16) { e.params.global[GP::gMidiOut] = 2; e.params.voice[(size_t) seq][VP::sqOn] = 1; e.params.voice[(size_t) seq][VP::sqLength] = length; }
+static SequencePatch ladder() { SequencePatch p; for (auto& q : p.seq) for (int i = 0; i < kMaxSteps; ++i) { q.steps[(size_t) i].gate = true; q.steps[(size_t) i].note = 40 + i; } return p; }
+
+static void testSequencerTiming()
+{
+    Rng rng; double worst = 0; int notes = 0;
+    for (double fs : kRates) for (double bpm : { 61.3, 120.0, 174.0 }) for (int div : { 9, 16, 18, 21 })
+    {
+        SynthEngine e; seqSetup (e, 2); e.params.voice[2][VP::sqDiv] = div; e.params.global[GP::gQuality] = 0; e.prepare (fs); e.setSequences (ladder());
+        const double beats = GlobalClock::divisionBeats (div), start = 3.4;
+        const auto on = onsets (playHost (e, 1.5, fs, bpm, start, [&] { return 1 + (int) (rng.uni() * 1000); }));
+        const long long first = (long long) std::ceil (start / beats - 1e-9);
+        for (size_t i = 0; i < on.size(); ++i)
+        {
+            const double want = ((double) (first + (long long) i) * beats - start) * 60 / bpm * fs, err = (double) on[i].at - want;
+            worst = std::max (worst, std::abs (err)); ++notes;
+            CHECK (err > -0.01 && err < 1.01, "note %zu at %ld, expected %.2f", i, on[i].at, want);
+            CHECK (on[i].note == 40 + (int) ((first + (long long) i) % 16), "position decides the step");
+        }
+        CHECK (std::abs ((double) on.size() - 1.5 * bpm / 60 / beats) <= 1.01, "%zu notes", on.size());
+    }
+    std::printf ("  %d notes, worst timing error %.2f samples\n", notes, worst);
+
+    // Swing, gate length and ratchets at 120 BPM: a sixteenth is 6000 samples.
+    auto run = [] (const std::function<void (SynthEngine&, SequencePatch&)>& f) { SynthEngine e; seqSetup (e, 0, 4); auto p = ladder(); for (auto& s : p.seq[0].steps) s.length = 0.5f; f (e, p); e.prepare (48000); e.setSequences (p); return playHost (e, 0.6, 48000, 120, 0, [] { return 256; }); };
+    auto v = onsets (run ([] (SynthEngine& e, SequencePatch&) { e.params.voice[0][VP::sqSwing] = 0.5; }));
+    CHECK (v.size() > 3 && v[1].at == 7500 && v[2].at == 12000 && v[3].at == 19500, "swing: %ld %ld", v[1].at, v[3].at);
+    auto all = run ([] (SynthEngine&, SequencePatch&) {});
+    CHECK (all.size() > 2 && ! all[1].on && all[1].at == 3000, "gate ends at %ld", all[1].at);
+    v = onsets (run ([] (SynthEngine&, SequencePatch& p) { p.seq[0].steps[0].ratchet = 3; }));
+    CHECK (v[0].at == 0 && v[1].at == 2000 && v[2].at == 4000 && v[3].at == 6000 && v[2].note == 40, "ratchet");
+    v = onsets (run ([] (SynthEngine&, SequencePatch& p) { p.seq[0].steps[1].gate = false; p.seq[0].steps[2].on = false; }));
+    CHECK (v.size() == 3 && v[1].note == 43 && v[1].at == 18000, "gate off and step off");
+    v = onsets (run ([] (SynthEngine&, SequencePatch& p) { p.seq[0].steps[0].accent = true; }));
+    CHECK (v[0].velocity > v[1].velocity + 0.2, "accent");
+    // Looping back in the host repeats exactly the same notes, random settings included.
+    SynthEngine e; seqSetup (e, 0); for (int i : { VP::sqVar, VP::sqSkip }) e.params.voice[0][(size_t) i] = 0.5; e.params.voice[0][VP::sqProb] = 0.6; e.params.voice[0][VP::sqMode] = StepSequencer::Random;
+    e.prepare (48000); e.setSequences (ladder());
+    const auto a = onsets (playHost (e, 3, 48000, 120, 8, [] { return 512; })), b = onsets (playHost (e, 3, 48000, 120, 8, [] { return 333; }));
+    bool same = a.size() == b.size() && a.size() > 5; for (size_t i = 0; same && i < a.size(); ++i) same = a[i].at == b[i].at && a[i].note == b[i].note;
+    CHECK (same, "host loop repeats: %zu and %zu notes", a.size(), b.size());
+}
+
+static void testSequencerModes()
+{
+    auto order = [] (int mode, int L, int n) { std::string s; for (int k = 0; k < n; ++k) s += (char) ('0' + StepSequencer::order (k, mode, L, 9)); return s; };
+    CHECK (order (StepSequencer::Forward, 4, 6) == "012301", "forward"); CHECK (order (StepSequencer::Reverse, 4, 6) == "321032", "reverse");
+    CHECK (order (StepSequencer::PingPong, 4, 9) == "012332100", "ping pong"); CHECK (order (StepSequencer::Pendulum, 4, 8) == "01232101", "pendulum");
+    CHECK (StepSequencer::order (-1, StepSequencer::Forward, 4, 0) == 3, "before song start");
+    std::array<int, 8> hist {}; for (int k = 0; k < 8000; ++k) ++hist[(size_t) StepSequencer::order (k, StepSequencer::Random, 8, 3)];
+    for (int h : hist) CHECK (h > 850 && h < 1150, "random is even: %d", h);
+    auto eu = [] (int p, int n, int r) { std::string s; for (int i = 0; i < n; ++i) s += StepSequencer::euclid (i, p, n, r) ? 'x' : '.'; return s; };
+    CHECK (eu (3, 8, 0) == "x..x..x.", "E(3,8) %s", eu (3, 8, 0).c_str()); CHECK (eu (5, 8, 0) == "x.x.xx.x" || eu (5, 8, 0) == "x.xx.xx.", "E(5,8) %s", eu (5, 8, 0).c_str()); CHECK (eu (4, 16, 1) == ".x...x...x...x..", "rotation");
+    for (int n = 1; n <= 32; ++n) for (int p = 0; p <= n; ++p) { int c = 0; for (int i = 0; i < n; ++i) c += StepSequencer::euclid (i, p, n, 3); CHECK (c == p, "E(%d,%d) has %d", p, n, c); }
+    // Polymetric: five notes over a rhythm of three.
+    StepSequencer q; StepSequencer::Settings s; s.mode = StepSequencer::Polymetric; s.length = 5; s.pulses = 3; auto p = ladder(); p.seq[0].steps[1].gate = false;
+    std::string got; for (int k = 0; k < 15; ++k) { const auto r = q.resolve (k, s, p.seq[0]); got += r.plays ? (char) ('0' + r.note - 40) : '.'; }
+    CHECK (got == "0.23.01.34.12.4", "polymetric %s", got.c_str());
+    s = {}; s.length = 4; s.repeat = 2; got.clear(); for (int k = 0; k < 9; ++k) got += (char) ('0' + q.resolve (k, s, p.seq[0]).index); CHECK (got == "001122330", "repeat %s", got.c_str());
+    int n = 0; s = {}; s.probability = 0.3; for (int k = 0; k < 10000; ++k) n += q.resolve (k, s, ladder().seq[0]).plays; CHECK (n > 2800 && n < 3200, "probability: %d of 10000", n);
+    // Generated sequences stay in their scale and differ from each other.
+    for (int sc = 0; sc < 8; ++sc) for (int seed = 0; seed < 20; ++seed)
+    {
+        Sequence x, y; generateSequence (x, 16, sc, 48, 0.6, (uint64_t) seed); generateSequence (y, 16, sc, 48, 0.6, (uint64_t) seed + 100);
+        bool in = true, differ = false; for (int i = 0; i < 16; ++i) { const int pc = (x.steps[(size_t) i].note - 48 + 1200) % 12; bool f = false; for (int k = 0; k < generatorScales[sc].count; ++k) f |= generatorScales[sc].notes[k] == pc; in &= f; differ |= x.steps[(size_t) i].note != y.steps[(size_t) i].note; }
+        CHECK (in && differ, "generator scale %d", sc);
+    }
+}
+
+static void testSequencerVoices()
+{
+    // A running sequencer keeps its voice; the keyboard uses the other seven.
+    SynthEngine e; seqSetup (e, 0, 1); e.params.global[GP::gFollow] = 0; e.params.global[GP::gPlay] = 1; e.params.setAllVoices (VP::aeSustain, 1); e.prepare (48000); auto p = ladder(); p.seq[0].steps[0].length = 1; e.setSequences (p);
+    std::vector<Event> keys; for (int i = 0; i < 9; ++i) keys.push_back (on (70 + i, 0.05));
+    render (e, 0.3, 48000, keys);
+    CHECK (e.voice (0).getNote() == 40, "voice 1 still plays the sequence: %d", e.voice (0).getNote());
+    // Switched off: the voice returns to the keyboard.
+    e.params.global[GP::gPlay] = 0; e.params.setAllVoices (VP::aeRelease, 0.01); std::vector<Event> up; for (int i = 0; i < 9; ++i) up.push_back (off (70 + i, 0)); render (e, 0.5, 48000, up); CHECK (e.activeVoices() == 0, "all quiet: %d", e.activeVoices());
+    keys.clear(); for (int i = 0; i < 8; ++i) keys.push_back (on (80 + i)); render (e, 0.05, 48000, keys); CHECK (e.activeVoices() == 8, "eight voices again");
+
+    // Sequencer 1 plays voice 5, with microtonal pitch.
+    SynthEngine t; sinePatch (t.params); seqSetup (t, 0, 1); t.params.global[GP::gPlay] = 1; t.params.voice[0][VP::sqTarget] = 5; t.params.voice[0][VP::sqDiv] = 0; t.prepare (48000); p = ladder(); p.seq[0].steps[0].note = 69; p.seq[0].steps[0].pitch = 0.5f; p.seq[0].steps[0].length = 1; t.setSequences (p);
+    const auto a = render (t, 0.8, 48000);
+    CHECK (t.voice (4).isActive() && ! t.voice (0).isActive() && std::abs (cents (measureHz (a.l, 452.9, 48000, 12000), 440) - 50) < 0.2, "quarter tone on voice 5: %.2f cents", cents (measureHz (a.l, 452.9, 48000, 12000), 440));
+
+    // Slide: no new attack, and the pitch moves over the glide time.
+    SynthEngine g; sinePatch (g.params); seqSetup (g, 0, 2); g.params.global[GP::gPlay] = 1; g.params.voice[0][VP::sqDiv] = 9; g.params.voice[0][VP::glide] = 0.2; g.prepare (48000); p = ladder(); p.seq[0].steps[0].note = 48; p.seq[0].steps[1].note = 60; p.seq[0].steps[1].glide = true; g.setSequences (p);
+    render (g, 0.6, 48000); CHECK (std::abs (g.voice (0).getPitch() - 54) < 0.1 && g.voice (0).getLevel() > 0.99, "slide at %.2f, level %.2f", g.voice (0).getPitch(), g.voice (0).getLevel());
+
+    // Free voices: goes through normal allocation.
+    SynthEngine f; seqSetup (f, 3, 1); f.params.global[GP::gPlay] = 1; f.params.voice[3][VP::sqTarget] = 9; f.params.setAllVoices (VP::aeSustain, 1); f.params.setAllVoices (VP::aeRelease, 3); f.prepare (48000); f.setSequences (ladder()); render (f, 0.4, 48000); CHECK (f.activeVoices() >= 1, "free voices");
+
+    // The step's modulation value reaches another voice through the matrix.
+    SynthEngine m; seqSetup (m, 1, 2); m.params.global[GP::gPlay] = 1; m.params.voice[1][VP::sqDiv] = 9; m.prepare (48000); p = ladder(); p.seq[1].steps[0].mod = 1; p.seq[1].steps[1].mod = -1; m.setSequences (p);
+    m.setModulation (wires ({ wire (ModSrc::SeqMod, VP::aPW, 0.25, 2, 7) }));
+    render (m, 0.3, 48000); const double hi = m.effective (6)[VP::aPW]; render (m, 0.5, 48000); const double lo = m.effective (6)[VP::aPW];
+    CHECK (hi > 0.73 && lo < 0.27, "sequencer 2 to voice 7: %.2f, %.2f", hi, lo);
+
+    // Keyboard: transpose, and gate + transpose.
+    SynthEngine k; seqSetup (k, 0, 1); k.params.global[GP::gPlay] = 1; k.params.voice[0][VP::sqKeys] = 2; k.prepare (48000); k.setSequences (ladder());
+    auto n = onsets (playHost (k, 0.5, 48000, 120, 0, [] { return 64; }, false)); CHECK (n.empty(), "silent without a key");
+    n = onsets (playHost (k, 0.5, 48000, 120, 0, [] { return 64; }, false, { on (67) })); CHECK (n.size() >= 3 && n[0].note == 47, "key 67 transposes by 7");
+}
+
+static void testArpeggiator()
+{
+    auto play = [] (int mode, int oct, const std::function<void (ParamSnapshot&)>& f, std::vector<Event> keys = { on (64), on (60), on (67) }, double sec = 1.5)
+    {
+        SynthEngine e; e.params.global[GP::arOn] = 1; e.params.global[GP::arMode] = mode; e.params.global[GP::arOct] = oct; e.params.global[GP::gMidiOut] = 1; f (e.params); e.prepare (48000);
+        return playHost (e, sec, 48000, 120, 0, [] { return 480; }, false, keys);
+    };
+    auto text = [] (const std::vector<Note>& v, size_t n) { std::string s; size_t i = 0; for (auto& x : onsets (v)) if (i++ < n) s += std::to_string (x.note) + " "; return s; };
+    auto none = [] (ParamSnapshot&) {};
+    using A = ArpeggiatorEngine;
+    CHECK (text (play (A::Up, 2, none), 7) == "60 64 67 72 76 79 60 ", "up: %s", text (play (A::Up, 2, none), 7).c_str());
+    CHECK (text (play (A::Down, 1, none), 4) == "67 64 60 67 ", "down"); CHECK (text (play (A::UpDown, 1, none), 5) == "60 64 67 64 60 ", "up/down"); CHECK (text (play (A::AsPlayed, 1, none), 4) == "64 60 67 64 ", "as played");
+    CHECK (text (play (A::Up, 1, [] (ParamSnapshot& p) { p.global[GP::arBack] = 1; }), 3) == "67 64 60 ", "backward");
+    CHECK (text (play (A::Up, 1, [] (ParamSnapshot& p) { p.global[GP::arRepeat] = 2; p.global[GP::arTrans] = 5; }), 4) == "65 65 69 69 ", "repeat and transpose");
+    auto c = onsets (play (A::Chord, 1, none)); CHECK (c.size() >= 6 && c[0].at == 0 && c[2].at == 0 && c[3].at == 6000, "chord");
+    auto o = onsets (play (A::OrderRandom, 1, none, { on (60), on (62), on (64), on (65) }, 2)); bool perm = o.size() >= 12; for (size_t i = 0; perm && i + 4 <= 12; i += 4) { int sum = 0; for (size_t k = 0; k < 4; ++k) sum += 1 << (o[i + k].note - 60); perm = sum == 0b110101; } CHECK (perm, "each cycle plays every note once");
+    auto r = onsets (play (A::Up, 1, [] (ParamSnapshot& p) { p.global[GP::arRatchet] = 4; })); CHECK (r[1].at == 1500 && r[1].note == r[0].note && r[4].at == 6000, "ratchet");
+    auto t = onsets (play (A::Up, 1, [] (ParamSnapshot& p) { p.global[GP::arDiv] = 13; })); CHECK (t[1].at == 8000 && t[3].at == 24000, "eighth triplets: %ld", t[1].at);
+    // Hold keeps playing after release, latch adds keys one by one.
+    const std::vector<Event> tap { on (60), off (60, 0.1), on (64, 0.6), off (64, 0.7) };
+    CHECK (onsets (play (A::Up, 1, none, tap)).size() <= 3, "stops with the keys");
+    auto h = onsets (play (A::Up, 1, [] (ParamSnapshot& p) { p.global[GP::arHold] = 1; }, tap)); CHECK (h.size() >= 11 && h.back().note == 64 && h[h.size() - 2].note == 64, "hold replaces");
+    h = onsets (play (A::Up, 1, [] (ParamSnapshot& p) { p.global[GP::arLatch] = 1; }, tap)); CHECK (h.back().note + h[h.size() - 2].note == 124, "latch adds");
+    // Every note that starts also ends.
+    auto all = play (A::Up, 2, [] (ParamSnapshot& p) { p.global[GP::arGate] = 1; p.global[GP::arRatchet] = 3; p.global[GP::arSwing] = 0.7; }, { on (60), on (64), off (60, 0.8), off (64, 0.9) }, 2); int bal = 0; for (auto& x : all) bal += x.on ? 1 : -1; CHECK (bal == 0, "hanging notes: %d", bal);
+    // Together with sequencer 1: transposed by it, or driven by its rhythm.
+    SynthEngine e; seqSetup (e, 0, 4); e.params.global[GP::gMidiOut] = 1; e.params.global[GP::arOn] = 1; e.params.global[GP::arSeq] = 2; e.prepare (48000); auto p = ladder(); p.seq[0].steps[1].gate = p.seq[0].steps[2].gate = false; e.setSequences (p);
+    auto s = onsets (playHost (e, 1.1, 48000, 120, 0, [] { return 512; }, true, { on (60), on (64) }));
+    CHECK (s.size() >= 5 && s[1].at == 18000 && s[2].at == 24000 && s[3].at == 42000, "rhythm from sequencer 1: %ld %ld", s[1].at, s[2].at);
+    // Voices outside the arpeggiator's pool are never used by it.
+    SynthEngine v; v.params.global[GP::arOn] = 1; v.params.global[GP::arOct] = 3; for (size_t i = 4; i < 8; ++i) v.params.voice[i][VP::vArp] = 0; v.params.setAllVoices (VP::aeRelease, 3); v.prepare (48000); render (v, 1.5, 48000, { on (60), on (64), on (67) });
+    CHECK (v.voice (3).isActive() && ! v.voice (4).isActive(), "voice pool");
+}
+
+static void testRecording()
+{
+    SynthEngine e; seqSetup (e, 2, 8); e.prepare (48000); e.recordSequence = 2;
+    render (e, 0.4, 48000, { on (60), off (60, 0.05), on (62, 0.1), off (62, 0.15), on (64, 0.2) });
+    SynthEngine::Recorded r; std::vector<SynthEngine::Recorded> got; while (e.popRecorded (r)) got.push_back (r);
+    CHECK (got.size() == 3 && got[1].step == 1 && got[2].step == 2 && got[2].note == 64 && got[2].sequence == 2, "step recording");
+    // Running at 120 BPM: a key 0.02 s late still lands on its step.
+    SynthEngine f; seqSetup (f, 0, 8); f.prepare (48000); f.setSequences (SequencePatch()); f.recordSequence = 0;
+    playHost (f, 1.2, 48000, 120, 0, [] { return 256; }, true, { on (60, 0.25 + 0.02), off (60, 0.25 + 0.02 + 0.0625), on (67, 0.75 - 0.03) });
+    got.clear(); while (f.popRecorded (r)) got.push_back (r);
+    CHECK (got.size() == 3 && got[0].step == 2 && got[1].step == 2 && std::abs (got[1].length - 0.5) < 0.01 && got[2].step == 6, "live recording");
+}
+
+static void testSequencerStress()
+{
+    Rng rng; rng.seed (404); long allocs = 0, notes = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        const double fs = kRates[i % 6]; SynthEngine e; randomPatch (e.params, rng, i & 1); e.params.global[GP::gQuality] = 0; e.params.global[GP::gMidiOut] = 2; e.params.global[GP::arOn] = rng.uni() < 0.6; e.prepare (fs);
+        auto fill = [&] { SequencePatch p; for (auto& q : p.seq) for (auto& s : q.steps) { s.on = rng.uni() < 0.9; s.gate = rng.uni() < 0.7; s.accent = rng.uni() < 0.3; s.glide = rng.uni() < 0.3; s.note = (int) (rng.uni() * 128); s.length = (float) rng.uni(); s.velocity = (float) rng.uni(); s.probability = (float) rng.uni(); s.mod = (float) rng.bi(); s.ratchet = 1 + (int) (rng.uni() * 8); s.pitch = (float) rng.bi(); } return p; };
+        e.setSequences (fill()); e.setModulation (randomWires (rng, 40));
+        std::vector<double> l (1024), r (1024); double beat = rng.uni() * 100 - 10, pk = 0; bool fin = true; int bal = 0;
+        for (int b = 0; b < (int) (fs / 1024 * 1.2); ++b)
+        {
+            const int n = 1 + (int) (rng.uni() * 1023); const double bpm = 40 + rng.uni() * 240;
+            if (rng.uni() < 0.03) beat = rng.uni() * 200;
+            if (rng.uni() < 0.04) e.setSequences (fill());
+            if (rng.uni() < 0.05) { const double keep = e.params.global[GP::gMidiOut]; randomPatch (e.params, rng, true); e.params.global[GP::gMidiOut] = keep; e.params.global[GP::gQuality] = 0; }
+            e.setTransport (bpm, beat, rng.uni() < 0.95);
+            Event ev[2] { { rng.uni() < 0.6 ? Event::NoteOn : Event::NoteOff, 0, 0, 40 + (int) (rng.uni() * 40), 1 }, { Event::Controller, 0, 0, 64, rng.uni() } };
+            const long before = gAllocs; e.process (l.data(), r.data(), n, ev, (int) (rng.uni() * 3)); allocs += gAllocs - before; beat += n * bpm / 60 / fs;
+            notes += e.midiOutCount(); for (int k = 0; k < e.midiOutCount(); ++k) { bal += e.midiOut()[k].type == Event::NoteOn ? 1 : -1; fin &= e.midiOut()[k].offset >= 0 && e.midiOut()[k].offset < n; }
+            for (int k = 0; k < n; ++k) { fin &= std::isfinite (l[(size_t) k] + r[(size_t) k]); pk = std::max ({ pk, std::abs (l[(size_t) k]), std::abs (r[(size_t) k]) }); }
+        }
+        // Everything off: no note may hang.
+        e.params.global[GP::gPlay] = e.params.global[GP::gFollow] = e.params.global[GP::arOn] = 0; e.process (l.data(), r.data(), 64, nullptr, 0); for (int k = 0; k < e.midiOutCount(); ++k) bal += e.midiOut()[k].type == Event::NoteOn ? 1 : -1;
+        CHECK (fin && pk <= 1 && bal == 0, "case %d: peak %.2f, balance %d", i, pk, bal);
+    }
+    CHECK (allocs == 0, "%ld allocations", allocs); std::printf ("  60 sessions, %ld note messages, %ld allocations while processing\n", notes, allocs);
+}
+
 static void testCpu()
 {
     static const char* names[] = { "Eco", "Normal", "High", "Ultra" };
@@ -755,7 +954,7 @@ int main (int argc, char** argv)
         { "aliasing", testAliasing }, { "oscillator sync", testSync }, { "FM", testFm }, { "filter response", testFilterResponse }, { "filter resonance", testFilterResonance },
         { "envelope timing", testEnvelopeTiming }, { "clicks", testClicks }, { "voice allocation and stealing", testAllocation }, { "MIDI", testMidi }, { "MPE", testMpe },
         { "glide", testGlide }, { "stereo", testStereo }, { "independent voices", testIndependentVoices }, { "user wavetable", testUserWavetable },
-        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
+        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
     for (auto& t : tests)
     {
         if (argc > 1 && ! std::strstr (t.name, argv[1])) continue;

@@ -11,7 +11,7 @@ void applyPatch (const Patch& p, ParamSnapshot& s)
     for (auto& x : p.voice)  if (const int i = findVoiceParam (x.id); i >= 0) s.setAllVoices (i, x.value);
     for (auto& x : p.global) if (const int i = findGlobalParam (x.id); i >= 0) s.global[(size_t) i] = x.value;
     for (size_t v = 0; v < p.perVoice.size() && v < kNumVoices; ++v)
-        if (const int i = findVoiceParam (p.perVoice[v][0].id); i >= 0) s.voice[v][(size_t) i] = p.perVoice[v][0].value;
+        for (auto& x : p.perVoice[v]) if (const int i = findVoiceParam (x.id); i >= 0) s.voice[v][(size_t) i] = x.value;
 }
 
 ModPatch patchWiring (const Patch& p)
@@ -26,6 +26,39 @@ ModPatch patchWiring (const Patch& p)
     return m;
 }
 
+// Fills a sequence from notes; 0 is a rest.
+static void line (Sequence& q, std::initializer_list<int> notes, float length = 0.6f)
+{
+    size_t i = 0;
+    for (int n : notes) { auto& s = q.steps[i++]; s.gate = n != 0; if (n) s.note = n; s.length = length; s.velocity = i % 4 == 1 ? 0.9f : 0.65f; }
+}
+
+static SequencePatch clockworkSequences()
+{
+    SequencePatch p;
+    line (p.seq[0], { 36, 0, 36, 48, 0, 36, 0, 39, 36, 0, 34, 0, 46, 0, 31, 34 }, 0.7f);
+    line (p.seq[1], { 60, 63, 67, 70, 72 }, 0.35f); line (p.seq[2], { 79, 0, 75, 74, 0, 70, 0 }, 0.3f); line (p.seq[3], { 55, 58, 60 }, 0.9f);
+    p.seq[0].steps[3].glide = p.seq[0].steps[7].glide = true; p.seq[0].steps[12].accent = true; p.seq[1].steps[4].ratchet = 3; p.seq[2].steps[3].probability = 0.6f;
+    for (int i = 0; i < 16; ++i) p.seq[0].steps[(size_t) i].mod = (float) ((i * 7) % 16) / 8.0f - 1.0f;
+    return p;
+}
+static SequencePatch gardenSequences()
+{
+    SequencePatch p;
+    for (int v = 0; v < 8; ++v)
+    {
+        generateSequence (p.seq[(size_t) v], 32, 4, v < 2 ? 36 : v < 5 ? 48 : 60, v < 2 ? 0.25 : 0.4, 40 + (uint64_t) v * 7);
+        for (auto& s : p.seq[(size_t) v].steps) { s.length = 1; s.ratchet = 1; }
+    }
+    return p;
+}
+static SequencePatch chainSequences()
+{
+    SequencePatch p; line (p.seq[0], { 48, 0, 0, 51, 0, 0, 55, 0, 46, 0, 0, 53, 0, 58, 0, 0 }, 0.5f);
+    for (int i = 0; i < 16; ++i) p.seq[0].steps[(size_t) i].mod = (i % 5) * 0.4f - 0.8f;
+    return p;
+}
+
 const std::vector<Patch>& starterPatches()
 {
     static const std::vector<Patch> bank {
@@ -34,7 +67,7 @@ const std::vector<Patch>& starterPatches()
           { { "a_wave", 6 }, { "a_table", 1 }, { "a_wtpos", 0.1 }, { "a_level", 0.6 }, { "c_type", 3 }, { "c_level", 0.55 }, { "c_s_tilt", 0.55 }, { "c_s_blur", 0.55 }, { "c_s_peak", 0.35 },
             { "f_type", 1 }, { "f_cutoff", 3200 }, { "f_reso", 0.2 }, { "ae_attack", 1.4 }, { "ae_release", 3 }, { "ae_sustain", 1 },
             { "me_dest", 3 }, { "me_attack", 5 }, { "me_decay", 9 }, { "me_amount", 0.8 }, { "me_sustain", 0.3 } }, { { "g_volume", 1 } },
-          { { { { "a_fine", -7 } } }, { { { "a_fine", 6 } } }, { { { "a_fine", -3 } } }, { { { "a_fine", 9 } } }, { { { "a_fine", -9 } } }, { { { "a_fine", 3 } } }, { { { "a_fine", -5 } } }, { { { "a_fine", 7 } } } } },
+          { { { "a_fine", -7 } }, { { "a_fine", 6 } }, { { "a_fine", -3 } }, { { "a_fine", 9 } }, { { "a_fine", -9 } }, { { "a_fine", 3 } }, { { "a_fine", -5 } }, { { "a_fine", 7 } } } },
         { "Iron Bell",
           { { "a_level", 0 }, { "c_type", 0 }, { "c_level", 0.95 }, { "c_r_decay", 9 }, { "c_r_damp", 0.35 }, { "c_r_material", 1 }, { "c_r_inharm", 0.3 },
             { "ae_attack", 0.001 }, { "ae_sustain", 1 }, { "ae_release", 4 }, { "f_cutoff", 14000 } }, { { "g_volume", -2 } }, {} },
@@ -60,7 +93,7 @@ const std::vector<Patch>& starterPatches()
           { { "a_wave", 6 }, { "a_table", 2 }, { "a_oct", -1 }, { "a_level", 0.45 }, { "b_level", 0.35 }, { "b_wave", 1 }, { "b_mode", 6 }, { "b_amount", 0.35 }, { "b_ratio", 0.501 }, { "b_depth", 0.8 }, { "b_rate", 0.09 },
             { "c_type", 4 }, { "c_level", 0.3 }, { "c_f_amount", 0.55 }, { "c_f_tone", 0.35 }, { "osc_route", 3 }, { "f_type", 8 }, { "f_cutoff", 900 }, { "f_reso", 0.45 }, { "f_env", 2 }, { "fe_attack", 6 }, { "fe_decay", 8 }, { "fe_sustain", 0.4 }, { "f_drive", 0.3 }, { "f_stereo", 0.25 },
             { "ae_attack", 2.5 }, { "ae_release", 5 }, { "ae_sustain", 1 } }, { { "g_volume", 2 } },
-          { { { { "a_detune", -0.4 } } }, { { { "a_detune", 0.3 } } }, { { { "a_detune", -0.2 } } }, { { { "a_detune", 0.5 } } }, { { { "a_detune", -0.6 } } }, { { { "a_detune", 0.2 } } }, { { { "a_detune", -0.3 } } }, { { { "a_detune", 0.6 } } } } },
+          { { { "a_detune", -0.4 } }, { { "a_detune", 0.3 } }, { { "a_detune", -0.2 } }, { { "a_detune", 0.5 } }, { { "a_detune", -0.6 } }, { { "a_detune", 0.2 } }, { { "a_detune", -0.3 } }, { { "a_detune", 0.6 } } } },
         // Phase 3: patches built around the modulation matrix
         { "Tidal Engine",
           { { "a_wave", 6 }, { "a_table", 0 }, { "a_level", 0.6 }, { "b_level", 0.4 }, { "b_wave", 1 }, { "b_oct", -1 }, { "f_type", 8 }, { "f_cutoff", 420 }, { "f_reso", 0.5 }, { "f_drive", 0.2 },
@@ -79,6 +112,19 @@ const std::vector<Patch>& starterPatches()
         { "Chain Reaction",
           { { "a_wave", 2 }, { "a_level", 0.55 }, { "f_type", 1 }, { "f_cutoff", 500 }, { "f_reso", 0.45 }, { "ae_attack", 0.02 }, { "ae_sustain", 1 }, { "ae_release", 1.2 }, { "l1_wave", 3 }, { "l1_sync", 1 }, { "l1_div", 12 }, { "l1_uni", 1 }, { "l2_sync", 1 }, { "l2_div", 4 }, { "l2_wave", 7 } }, { { "g_volume", -2 } }, {},
           { { ModSrc::Lfo1, "f_cutoff", 0.32, 1, 2 }, { ModSrc::Lfo1, "f_cutoff", 0.32, 2, 1 }, { ModSrc::Lfo1, "l1_rate", 0.05, 1, 3 }, { ModSrc::Lfo1, "f_cutoff", 0.3, 3, 4 }, { ModSrc::Lfo1, "f_cutoff", 0.3, 4, 3 }, { ModSrc::Lfo1, "v_level", 0.3 }, { ModSrc::Lfo2, "f_reso", 0.3 }, { ModSrc::Follower, "v_pan", 0.4, 1, 3 }, { ModSrc::Follower, "v_pan", -0.4, 1, 2 } } },
+        // Phase 4: press Play, or start the host
+        { "Clockwork Court",
+          { { "a_wave", 2 }, { "a_level", 0.6 }, { "b_mode", 0 }, { "b_ratio", 2 }, { "b_amount", 0.15 }, { "f_type", 8 }, { "f_cutoff", 700 }, { "f_reso", 0.55 }, { "f_env", 2.4 }, { "fe_decay", 0.22 }, { "fe_sustain", 0.05 }, { "ae_decay", 0.4 }, { "ae_sustain", 0.5 }, { "ae_release", 0.12 }, { "v_glide", 0.06 } }, { { "g_volume", 4 } },
+          { { { "sq_on", 1 }, { "a_oct", 0 } }, { { "sq_on", 1 }, { "sq_length", 5 }, { "v_pan", -0.4 }, { "a_wave", 5 }, { "v_level", 0.5 } }, { { "sq_on", 1 }, { "sq_length", 7 }, { "v_pan", 0.45 }, { "a_wave", 0 }, { "b_amount", 0.4 }, { "v_level", 0.6 } }, { { "sq_on", 1 }, { "sq_length", 3 }, { "sq_div", 11 }, { "a_wave", 1 }, { "v_level", 0.6 } } },
+          { { ModSrc::SeqMod, "f_cutoff", 0.12, 1, 0 }, { ModSrc::SeqAccent, "f_reso", 0.25 }, { ModSrc::GLfo1, "f_cutoff", 0.08 }, { ModSrc::NoteRandom, "v_pan", 0.2 } }, clockworkSequences },
+        { "Polymeter Garden",
+          { { "a_wave", 7 }, { "a_harm", 0.3 }, { "a_level", 0.5 }, { "c_type", 0 }, { "c_level", 0.5 }, { "c_r_decay", 3 }, { "c_r_material", 0.4 }, { "ae_attack", 0.02 }, { "ae_decay", 1.6 }, { "ae_mode", 1 }, { "ae_release", 1.5 }, { "sq_on", 1 }, { "sq_div", 12 }, { "sq_var", 0.15 }, { "sq_prob", 0.8 }, { "f_cutoff", 5000 }, { "l1_rate", 0.09 } }, { { "g_volume", 2 } },
+          { { { "sq_length", 11 } }, { { "sq_length", 13 } }, { { "sq_length", 7 } }, { { "sq_length", 9 } }, { { "sq_length", 5 } }, { { "sq_length", 17 } }, { { "sq_length", 19 } }, { { "sq_length", 23 } } },
+          { { ModSrc::SeqMod, "a_harm", 0.3 }, { ModSrc::NoteRandom, "v_pan", 0.42 }, { ModSrc::Lfo1, "c_r_inharm", 0.4 } }, gardenSequences },
+        { "Arp Machine",
+          { { "a_wave", 5 }, { "a_pw", 0.3 }, { "a_level", 0.6 }, { "b_level", 0.3 }, { "b_wave", 2 }, { "b_fine", 7 }, { "f_type", 1 }, { "f_cutoff", 900 }, { "f_reso", 0.4 }, { "f_env", 3 }, { "fe_decay", 0.25 }, { "fe_sustain", 0.1 }, { "ae_decay", 0.3 }, { "ae_sustain", 0.4 }, { "ae_release", 0.25 } },
+          { { "ar_on", 1 }, { "ar_oct", 2 }, { "ar_swing", 0.15 }, { "ar_accent", 3 }, { "ar_hold", 1 }, { "g_volume", 1 } }, {},
+          { { ModSrc::GLfo1, "f_cutoff", 0.14 }, { ModSrc::GLfo2, "a_pw", 0.2 }, { ModSrc::Velocity, "f_env", 0.12 }, { ModSrc::NoteRandom, "v_pan", 0.25 } }, chainSequences },
     };
     return bank;
 }

@@ -4,8 +4,8 @@ using qe::VP; using qe::GP; using qe::ModSrc; using qe::ModDst;
 
 static juce::Colour cableColour (int source)
 {
-    static const juce::Colour c[] = { look::amber, look::rust, look::verdigris, juce::Colour (0xffd9c04a), juce::Colour (0xff7fa6d6), juce::Colour (0xffc58ac2), look::bone };
-    const int group = source <= ModSrc::Lfo2 ? 0 : source <= ModSrc::GLfo2 ? 3 : source <= ModSrc::ModEnv ? 2 : source <= ModSrc::Follower ? 5 : source <= ModSrc::Clock ? 4 : source <= ModSrc::VoiceOut ? 1 : 6;
+    static const juce::Colour c[] = { look::amber, look::rust, look::verdigris, juce::Colour (0xffd9c04a), juce::Colour (0xff7fa6d6), juce::Colour (0xffc58ac2), look::bone, juce::Colour (0xff9fb573) };
+    const int group = source <= ModSrc::Lfo2 ? 0 : source <= ModSrc::GLfo2 ? 3 : source <= ModSrc::ModEnv ? 2 : source <= ModSrc::Follower ? 5 : source <= ModSrc::Clock ? 4 : source <= ModSrc::VoiceOut ? 1 : source <= ModSrc::Macro4 ? 6 : 7;
     return c[group];
 }
 
@@ -33,6 +33,8 @@ public:
             { 3, "Grains", { { VP::gSize, "Size" }, { VP::gDens, "Density" }, { VP::gPos, "Position" }, { VP::gPitch, "Pitch" }, { VP::gRand, "Random" }, { VP::gSpread, "Spread" } } },
             { 3, "Spectral", { { VP::sTilt, "Tilt" }, { VP::sBlur, "Blur" }, { VP::sPeak, "Peak" }, { VP::sStretch, "Stretch" }, { VP::fAmount, "FB amount" }, { VP::fTone, "FB tone" } } },
             { 4, "Voice", { { VP::vLevel, "Level" }, { VP::vPan, "Pan" }, { VP::vTune, "Tune" }, { VP::glide, "Glide" }, { VP::lAB, "A > B" }, { VP::lBC, "B > C" }, { VP::lCA, "C > A" }, { VP::lAC, "A > C" } } },
+            { 4, "Sequencer", { { VP::sqRate, "Rate" }, { VP::sqSwing, "Swing" }, { VP::sqProb, "Probab." }, { VP::sqSkip, "Skip" }, { VP::sqVar, "Variation" }, { VP::sqGate, "Gate" } } },
+            { 5, "Arp", { { G (GP::arRate), "Rate" }, { G (GP::arGate), "Gate" }, { G (GP::arSwing), "Swing" }, { G (GP::arVel), "Velocity" }, { G (GP::arProb), "Probab." } } },
             { 5, "Filter", { { VP::fCut, "Cutoff" }, { VP::fRes, "Resonance" }, { VP::fDrive, "Drive" }, { VP::fSat, "Saturation" }, { VP::fEnv, "Env" }, { VP::fKey, "Key track" }, { VP::fStereo, "Stereo" }, { VP::fMorph, "Character" } } },
             { 6, "Amp env", env (VP::aeAttack) }, { 6, "Filter env", env (VP::feAttack) }, { 7, "Mod env", env (VP::meAttack) },
             { 7, "Generators", { { VP::rndRate, "Rnd rate" }, { VP::rndSmooth, "Rnd smooth" }, { VP::shRate, "S&H rate" }, { VP::folAttack, "Fol attack" }, { VP::folRelease, "Fol rel." } } },
@@ -143,7 +145,7 @@ public:
 
 private:
     struct Jack { int code; juce::String name; juce::Rectangle<float> area; };
-    static constexpr int kRows = 14; static constexpr float kRow = 19.3f;
+    static constexpr int kRows = 16; static constexpr float kRow = 17.4f;
     static float rowY (int r) { return 6.0f + (float) r * kRow; }
 
     bool isDest (const Jack* j) const { return ! dests.empty() && j >= dests.data() && j < dests.data() + dests.size(); }

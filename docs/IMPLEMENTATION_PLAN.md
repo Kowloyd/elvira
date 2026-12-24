@@ -96,7 +96,7 @@ Target: 8 voices with effects under 40 % of one modern core at 48 kHz, NORMAL.
 | 1 Foundation | Build system, formats, parameters, MIDI, allocation, state | Plugin loads in a host, plays, restores its state | done |
 | 2 Synthesis | 3 oscillator engines, mixer, filters, envelopes, glide | Pitch, aliasing, filter, envelope and stability tests pass at all six sample rates | done |
 | 3 Modulation | 2 LFOs per voice, global LFOs, random, S&H, 128+ connection matrix, cross-voice | LFO frequency and routing tests; no allocation while patching | done |
-| 4 Sequencing | 8 x 32-step sequencers, arpeggiator, clocks | Step timing within 1 sample of host position | planned |
+| 4 Sequencing | 8 x 32-step sequencers, arpeggiator, clocks | Step timing within 1 sample of host position | done |
 | 5 Effects | 16 voice slots, analog-style master, 12 master effects, feedback and routing matrices, separate voice outputs | Every loop bounded at maximum settings | planned |
 | 6 Expanded | Drone, chord, microtonal, morph, randomize, remaining operating modes | Random patches always bounded and audible | planned |
 | 7 Interface | Final hardware-inspired design, patchbay, wavetable editor, 75-150 % | Every control bound to a parameter; screenshots at each scale | planned |

@@ -90,6 +90,9 @@ public:
         if (lost) afterMonoRelease (true, c, out);
     }
 
+    // A sequencer has taken this voice: forget its key without releasing it.
+    void forget (int voice) noexcept { slots[(size_t) voice].keyDown = slots[(size_t) voice].sustained = false; }
+
     void allNotesOff (Commands& out) noexcept
     {
         heldCount = 0; pedal.fill (false);

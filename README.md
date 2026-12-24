@@ -1,7 +1,7 @@
 # Queen Elmyra Expanded
 
 Eight-voice, 24-oscillator experimental synthesizer. C++20, JUCE 9, CMake.
-Version 0.3.0: phases 1 (foundation), 2 (synthesis) and 3 (modulation) of 10.
+Version 0.4.0: phases 1 (foundation), 2 (synthesis), 3 (modulation) and 4 (sequencing) of 10.
 
 - `docs/IMPLEMENTATION_PLAN.md`: architecture, risks and all ten phases
 - `docs/PHASE_REPORT.md`: what works, what was tested, what remains
@@ -68,7 +68,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 | Test | Checks |
 |---|---|
-| `dsp` | The engine: about 2,000 checks at all six sample rates, plus CPU load |
+| `dsp` | The engine: about 6,400 checks at all six sample rates, plus CPU load |
 | `panel` | Every parameter has one working control; linked editing; patch files |
 | `vst3_host` | Loads the finished VST3 as a DAW does: sound, state, mono/stereo, 32/64-bit |
 
@@ -92,6 +92,14 @@ To build only the engine and its tests, without JUCE: `-DQEX_BUILD_PLUGIN=OFF`.
 - Click a cable to edit it. Press Delete to remove it.
 - With **Edit all voices** off, new cables reach only the selected voice.
 - On any knob, right-click to connect a source.
+
+### Sequencer page
+
+- Click a light in the overview to switch a sequencer on, and a row to edit it.
+- Sequencers run while the host plays (**Host**) or when **Play** is on.
+- Choose a lane, then drag across the steps. The four rows below switch a step on, give
+  it a note, accent it, or slide into it.
+- **Value** goes to the patchbay as *Seq value* and can control anything there.
 
 ## Licensing
 

@@ -89,6 +89,22 @@ int main (int argc, char** argv)
     double diff = 0; for (int i = 0; i < ab.getNumSamples(); ++i) diff = juce::jmax (diff, (double) std::abs (ab.getSample (0, i) - cb.getSample (0, i)));
     check (rb > 0.0005 && rc > 0.0005 && diff < 0.02, "restored instance sounds the same: rms " + juce::String (rb, 4) + " / " + juce::String (rc, 4) + ", largest difference " + juce::String (diff, 6));
 
+    // Host transport: a sequencer plays while the host plays, and sends MIDI.
+    struct Transport final : juce::AudioPlayHead
+    {
+        juce::Optional<PositionInfo> getPosition() const override { PositionInfo p; p.setBpm (120.0); p.setPpqPosition (ppq); p.setIsPlaying (playing); p.setTimeInSamples ((juce::int64) (ppq * 24000)); return p; }
+        double ppq = 0; bool playing = false;
+    } transport;
+    auto d = make (48000, 256); d->setPlayHead (&transport);
+    auto set = [&d] (const char* name, float v) { for (auto* p : d->getParameters()) if (p->getName (100) == name) p->setValue (v); };
+    set ("V1 Seq On", 1); set ("V1 Seq Mode", 5.0f / 6.0f); set ("MIDI Output", 1);
+    d->prepareToPlay (48000, 256);
+    auto roll = [&] (bool playing, int& notes) { juce::AudioBuffer<float> x (2, 256); double sum = 0; notes = 0; transport.playing = playing; for (int i = 0; i < 188; ++i) { juce::MidiBuffer m; x.clear(); d->processBlock (x, m); sum += x.getRMSLevel (0, 0, 256); for (auto e : m) notes += e.getMessage().isNoteOn(); if (playing) transport.ppq += 256 / 24000.0; } return sum / 188; };
+    int n0 = 0, n1 = 0; const double quiet = roll (false, n0), loud = roll (true, n1);
+    check (quiet < 1e-6 && n0 == 0 && loud > 0.01, "sequencer follows the host transport: rms " + juce::String (quiet, 4) + " stopped, " + juce::String (loud, 4) + " playing");
+    check (n1 >= 2 && n1 <= 4, "MIDI output delivers its notes: " + juce::String (n1));
+    d.reset();
+
     const char junk[] = "not a plugin state at all";
     c->setStateInformation (junk, sizeof (junk));
     check (play<float> (*c, 48000, 512, 0.2, { 60 }) >= 0, "damaged state is ignored");

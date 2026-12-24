@@ -86,18 +86,30 @@ int main (int argc, char** argv)
     check (same && was.slots[10].source != 0, "connections and drawn shapes survive a patch file");
     file.deleteFile();
 
+    // Sequences: generate, save, restore, and record from the keyboard
+    auto& sp = editor.getPanel().sequencerPage();
+    editor.getPanel().showPage (2);
+    sp.generate(); int gates = 0; for (auto& s : proc.sequences.seq[0].steps) gates += s.gate;
+    check (gates > 3, "Generate writes a sequence (" + juce::String (gates) + " notes)");
+    proc.loadStarterPatch (15); proc.sequences.seq[6].steps[31].pitch = -0.25f; proc.savePatchFile (file); const auto seqs = proc.sequences; proc.loadStarterPatch (0); proc.loadPatchFile (file); bool eq = true;
+    for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < 32; ++i) { const auto &a = seqs.seq[v].steps[i], &b = proc.sequences.seq[v].steps[i]; eq = eq && a.on == b.on && a.gate == b.gate && a.accent == b.accent && a.glide == b.glide && a.note == b.note && a.ratchet == b.ratchet && std::abs (a.pitch - b.pitch) < 1e-4f && std::abs (a.length - b.length) < 1e-4f && std::abs (a.velocity - b.velocity) < 1e-4f && std::abs (a.probability - b.probability) < 1e-4f && std::abs (a.mod - b.mod) < 1e-4f; }
+    check (eq && seqs.seq[0].steps[0].gate, "sequences survive a patch file"); file.deleteFile();
+    proc.loadStarterPatch (0); proc.setRecording (0); run (proc, 0.2, { 65 }); proc.setRecording (-1);
+    check (proc.sequences.seq[0].steps[0].gate && proc.sequences.seq[0].steps[0].note == 65, "a played key is recorded");
+    editor.getPanel().showPage (0);
     proc.loadStarterPatch (argc > 2 ? 10 : 9);
     run (proc, 3.0, { 36, 43, 50, 57 });
     juce::Timer::callAfterDelay (400, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });   // lets the panel refresh
     juce::MessageManager::getInstance()->runDispatchLoop();
     if (argc > 1)
-        for (int pg : { 0, 1 })
+        for (int pg : { 0, 1, 2 })
         {
             editor.getPanel().showPage (pg);
             if (pg == 1) { proc.loadStarterPatch (11); run (proc, 1.0, { 45, 52, 57, 64 }); page.refresh(); page.select (0); }
+            if (pg == 2) { proc.loadStarterPatch (15); auto* pl = proc.globalParam (qe::GP::gPlay); pl->setValueNotifyingHost (1); run (proc, 1.3, {}); sp.refresh(); }
             editor.setSize (1200, 850);
             const auto img = editor.createComponentSnapshot (editor.getLocalBounds());
-            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg ? "modulation.png" : "sound.png");
+            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
             out.deleteFile(); juce::FileOutputStream s (out); juce::PNGImageFormat().writeImageToStream (img, s);
         }
     if (argc > 1)

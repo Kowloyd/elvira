@@ -173,6 +173,9 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     menu (GP::gQuality, 1020, 15, 86, true)->setTooltip ("Oversampling: Eco 1x, Normal 2x, High 4x, Ultra 8x");
     knob (GP::gVolume, "Volume", amber, 1116, 0, 62, 52, true);
 
+    toggle (GP::gPlay, "Play", 616, 8, 78, true)->setTooltip ("Runs the sequencers without the host");
+    toggle (GP::gFollow, "Host", 616, 29, 78, true)->setTooltip ("Sequencers run while the host plays");
+
     // Voice line
     for (int v = 0; v < qe::kNumVoices; ++v)
     {
@@ -281,9 +284,10 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     // Everything between the voice line and the keyboard belongs to the Sound page.
     for (auto* c : getChildren()) if (c->getY() >= 108 && c->getBottom() <= 742) soundPage.add (c);
     modPage = std::make_unique<ModPage> (ctx); addChildComponent (*modPage); modPage->setBounds (0, 110, kWidth, 630);
-    const char* names[] = { "Sound", "Modulation" };
-    for (int i = 0; i < 2; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
-    pageButtons[0].setBounds (1086, 60, 92, 20); pageButtons[1].setBounds (1086, 82, 92, 20);
+    seqPage = std::make_unique<SeqPage> (ctx, [this] (int v) { selectVoice (v); }); addChildComponent (*seqPage); seqPage->setBounds (0, 110, kWidth, 630);
+    const char* names[] = { "Sound", "Modulation", "Sequencer" };
+    for (int i = 0; i < 3; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
+    for (int i = 0; i < 3; ++i) pageButtons[i].setBounds (1086, 57 + i * 17, 92, 16);
 
     setSize (kWidth, kHeight);
     showPage (0);
@@ -299,7 +303,7 @@ void Panel::selectVoice (int v)
 {
     ctx.voice = v;
     proc.setViewedVoice (v);
-    modPage->rebindVoice();
+    modPage->rebindVoice(); seqPage->rebindVoice();
     for (auto* c : controls) c->rebind();
     for (auto* b : voiceButtons) b->repaint();
     timerCallback();
@@ -309,9 +313,9 @@ void Panel::showPage (int p)
 {
     page = p;
     for (auto* c : soundPage) c->setVisible (p == 0);
-    modPage->setVisible (p == 1);
-    for (int i = 0; i < 2; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
-    if (p == 0) updateRelevance(); else modPage->refresh();
+    modPage->setVisible (p == 1); seqPage->setVisible (p == 2);
+    for (int i = 0; i < 3; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
+    if (p == 0) updateRelevance(); else if (p == 1) modPage->refresh(); else seqPage->refresh();
 }
 
 void Panel::updateLiveValues()
@@ -324,7 +328,7 @@ void Panel::updateLiveValues()
         if (qe::ModDst::isGlobal (c.dest)) g[(size_t) (c.dest - qe::ModDst::Global)] = true;
         else if (qe::ModDst::isVoice (c.dest) && ! c.isAudioRate() && (c.targetVoice == 0 || c.targetVoice == ctx.voice + 1)) v[(size_t) c.dest] = true;
     }
-    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls() }) for (auto* c : *set)
+    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls(), &seqPage->getControls() }) for (auto* c : *set)
         if (auto* k = dynamic_cast<Knob*> (c))
         {
             const int d = k->destination(); const bool global = qe::ModDst::isGlobal (d); const size_t i = (size_t) (global ? d - qe::ModDst::Global : d);
@@ -364,7 +368,7 @@ void Panel::timerCallback()
 {
     for (int v = 0; v < voiceButtons.size(); ++v) voiceButtons[v]->setLevel ((float) proc.voiceMeter (v));
     if (page == 0) { for (auto* d : displays) d->refresh(); updateRelevance(); }
-    else modPage->refresh();
+    else if (page == 1) modPage->refresh(); else seqPage->refresh();
     updateLiveValues();
     if (shownPatch != proc.patchName) { shownPatch = proc.patchName; patches.setText (shownPatch, juce::dontSendNotification); }
     if (messageTicks > 0 && --messageTicks == 0) repaint();

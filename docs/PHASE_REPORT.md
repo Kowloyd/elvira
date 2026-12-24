@@ -3,6 +3,65 @@
 Newest phase first. The limits and "not tested" lists of older phases still apply
 unless a newer phase says otherwise.
 
+# Phase 4: sequencing (version 0.4.0)
+
+24 December 2026. Built and tested on Linux x64. Windows and Linux are also built and
+tested on GitHub. macOS is switched off at the owner's request and has not been built.
+
+## Completed
+
+- **Eight sequencers**, one per voice, with 32 steps each. Per step: on/off, gate, note,
+  fine pitch, gate length, velocity, accent, probability, ratchet, slide, value
+- **Seven orders:** forward, reverse, ping pong, random, pendulum, Euclidean, polymetric
+- Per sequencer: length, division, swing, probability, random skip, step repeat,
+  variation, transpose, gate scale, tempo sync or free rate, keyboard transpose or gate
+- A sequencer can play its own voice, any other voice, or the free voices. Voices it
+  plays are reserved, so the keyboard cannot steal them.
+- **Four new modulation sources** per sequencer: value, note, gate, accent
+- **Arpeggiator:** seven modes, 1-4 octaves, swing, accent, probability, ratchet, note
+  repeat, direction, hold, latch, transpose, its own choice of voices, and transposing
+  or stepping from sequencer 1. It runs together with the sequencers.
+- **Clock:** host position, MIDI clock, or internal tempo; Play button and Follow Host
+- **Recording** from the keyboard, live or step by step
+- **Generator** for new sequences in eight scales
+- **MIDI output** of the arpeggiator and sequencers
+- **Sequencer page** with overview, step editor and arpeggiator; three new patches
+
+## Test results
+
+| Test | Result |
+|---|---|
+| All DSP checks | 6,397 passed, 0 failed |
+| Step timing, 1,632 notes, six sample rates, random block sizes | within 1 sample of host position |
+| Demo rendered again without sequencers | identical to phase 2, bit for bit |
+| Host loops back | repeats the same notes, random settings included |
+| 60 random sessions with jumps, tempo changes and live edits | bounded, no hanging notes, no memory allocated |
+| VST3 host check | follows the host transport and delivers MIDI |
+
+Tests found and fixed three faults: hanging arpeggiator notes when the play mode
+changed, a lost first step when sequencer 1 drives the arpeggiator, and keys ignored
+when the arpeggiator was switched on in the same block.
+
+## DSP decisions
+
+- Each step is a pure function of its number since song start. Song position alone
+  decides what plays, so locating and looping are exact and random steps repeat.
+- Audio blocks are split at every step, so notes start on their sample.
+- Stopping, jumping and switching modes release all notes. The tests count every note-off.
+
+## Known limits
+
+- Sequences are saved with the patch and are not host parameters. Their settings are.
+- Recording stores one note per step. A chord keeps its last note.
+- Sequencer effects targets arrive with phase 5, and drone and split modes with phase 6.
+
+## New and modified files
+
+New: `Source/Sequencer/*`, `Source/Arpeggiator/*`, `Source/GUI/SeqPage.*`. Modified:
+`Parameters.h`, `SynthEngine.*`, `Voice.*`, `VoiceAllocator.h`, `GlobalClock.h`,
+`ModTypes.h`, `ModulationMatrix.cpp`, `StarterPatches.*`, `PluginProcessor.*`,
+`PluginEditor.*`, `ModPage.cpp`, tests, tools and `CMakeLists.txt`.
+
 # Phase 3: modulation (version 0.3.0)
 
 24 December 2026. Built and tested on Linux x64. **Still not compiled or run on
@@ -153,7 +212,7 @@ and listening by a person.
 
 ## Remaining
 
-Phases 4 to 10: sequencers and arpeggiator; effects, feedback and routing; drone, chord, microtonal, morph and randomize; final
+Phases 5 to 10: effects, feedback and routing; drone, chord, microtonal, morph and randomize; final
 interface; 300 presets; optimization; release builds.
 
 ## Source files (all new)

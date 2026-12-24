@@ -1,8 +1,9 @@
 #pragma once
 #include "../GUI/ModPage.h"
+#include "../GUI/SeqPage.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
-// Working panel: a Sound page and a Modulation page. It is laid out at 1200 x 850 and scales 75-150 %.
+// Working panel: Sound, Modulation and Sequencer pages. It is laid out at 1200 x 850 and scales 75-150 %.
 class Panel final : public juce::Component, private juce::Timer
 {
 public:
@@ -11,8 +12,9 @@ public:
     ~Panel() override;
     void paint (juce::Graphics&) override;
     void resized() override;
-    void showPage (int);   // 0 sound, 1 modulation
+    void showPage (int);   // 0 sound, 1 modulation, 2 sequencer
     ModPage& modulationPage() { return *modPage; }
+    SeqPage& sequencerPage() { return *seqPage; }
 
 private:
     struct Section { juce::Rectangle<int> area; juce::String title; juce::Colour colour; };
@@ -38,7 +40,8 @@ private:
     juce::OwnedArray<ParamControl> controls;
     juce::Array<juce::Component*> soundPage;
     std::unique_ptr<ModPage> modPage;
-    juce::TextButton pageButtons[2];
+    std::unique_ptr<SeqPage> seqPage;
+    juce::TextButton pageButtons[3];
     int page = 0;
     std::array<ParamControl*, qe::VP::count> voiceControls {};
     juce::OwnedArray<VoiceButton> voiceButtons;
