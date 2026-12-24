@@ -26,7 +26,8 @@ static void run (QexProcessor& p, double seconds, std::initializer_list<int> not
 int main (int argc, char** argv)
 {
     const juce::ScopedJuceInitialiser_GUI init;
-    QexProcessor proc;
+    // On the heap, as in a host: a processor is close to one megabyte, the whole stack on Windows.
+    const auto owned = std::make_unique<QexProcessor>(); auto& proc = *owned;
     proc.setRateAndBufferSizeDetails (48000, 512); proc.prepareToPlay (48000, 512);
     QexEditor editor (proc);
 
@@ -108,7 +109,7 @@ int main (int argc, char** argv)
     proc.harmony.memory = { 0, 5, 14 }; proc.harmony.memoryCount = 3; proc.commitHarmony();
     proc.loadStarterPatch (3); proc.storeMorph (0); proc.loadStarterPatch (11); proc.storeMorph (1); proc.loadStarterPatch (0); proc.lockedParts = 5;
     proc.savePatchFile (file); const auto harmonyWas = proc.harmony; const auto nameA = proc.morphName (0);
-    { QexProcessor other; other.loadPatchFile (file); other.recallMorph (1); qe::SoundState x, y; proc.recallMorph (1); proc.captureSound (x); other.captureSound (y); double d = 0; for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < qe::VP::count; ++i) d = std::max (d, std::abs (x.params.voice[v][i] - y.params.voice[v][i]) / (qe::voiceParams[i].max - qe::voiceParams[i].min)); bool wires = true; for (size_t i = 0; i < x.mods.slots.size(); ++i) wires &= x.mods.slots[i].source == y.mods.slots[i].source && x.mods.slots[i].dest == y.mods.slots[i].dest && std::abs (x.mods.slots[i].amount - y.mods.slots[i].amount) < 1e-6;
+    { const auto second = std::make_unique<QexProcessor>(); auto& other = *second; other.loadPatchFile (file); other.recallMorph (1); qe::SoundState x, y; proc.recallMorph (1); proc.captureSound (x); other.captureSound (y); double d = 0; for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < qe::VP::count; ++i) d = std::max (d, std::abs (x.params.voice[v][i] - y.params.voice[v][i]) / (qe::voiceParams[i].max - qe::voiceParams[i].min)); bool wires = true; for (size_t i = 0; i < x.mods.slots.size(); ++i) wires &= x.mods.slots[i].source == y.mods.slots[i].source && x.mods.slots[i].dest == y.mods.slots[i].dest && std::abs (x.mods.slots[i].amount - y.mods.slots[i].amount) < 1e-6;
       check (d < 1e-5 && wires && other.harmony.memoryCount == 3 && std::equal (harmonyWas.memory.begin(), harmonyWas.memory.begin() + 3, other.harmony.memory.begin()) && other.harmony.degrees == 5 && std::abs (other.harmony.cents[2] - 701.955) < 1e-3 && other.lockedParts == 5 && other.morphName (0) == nameA, "scale, chord, locks and both morph sounds survive a patch file"); } file.deleteFile();
     turn (qe::GP::mphOn, 1); turn (qe::GP::mph, 0.5f); run (proc, 0.5, { 48, 55 }); check (std::abs (proc.live().morphView() - 0.5) < 1e-3, "the engine morphs"); proc.loadStarterPatch (4); check (valueOf (qe::GP::mphOn) == 0, "loading a patch leaves the morph");
     editor.getPanel().showPage (0);
