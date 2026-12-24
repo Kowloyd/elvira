@@ -54,7 +54,7 @@ public:
         all.push_back ({ 2, "All drones", { { G (GP::drEvolve), "Evolution" } }, 4 }); all.push_back ({ 4, "Chord", { { G (GP::chSpread), "Spread" }, { G (GP::chStrum), "Strum" }, { G (GP::chRandom), "Random" } }, 4 });
         all.push_back ({ 6, "Generative", { { G (GP::gnDensity), "Density" }, { G (GP::gnLength), "Length" }, { G (GP::gnMutate), "Mutation" } }, 4 }); all.push_back ({ 8, "Morph", { { G (GP::mph), "Position" } }, 4 });
         static const char* pageNames[] = { "Voice", "Effects", "Master FX", "Feedback", "Play" };
-        for (int i = 0; i < 5; ++i) { auto* b = tabs.add (new juce::TextButton (pageNames[i])); addAndMakeVisible (b); b->setBounds (812 + i * 73, 256, 71, 22); b->onClick = [this, i] { showPage (i); }; }
+        for (int i = 0; i < 5; ++i) { auto* b = tabs.add (new juce::TextButton (pageNames[i])); addAndMakeVisible (b); b->setBounds (784 + i * 74, 256, 72, 22); b->onClick = [this, i] { showPage (i); }; }
         std::array<std::array<int, 13>, 5> used {};
         for (auto& g : all)
         {
@@ -188,8 +188,8 @@ private:
         g.setColour (juce::Colour (0xff0c0d0e)); g.fillEllipse (r);
         g.setColour (over ? look::bone : used ? c : look::groove.brighter (0.25f)); g.drawEllipse (r.reduced (0.8f), 1.6f);
         if (level > 0.02f) { g.setColour (c.withAlpha (level)); g.fillEllipse (r.reduced (3.2f)); }
-        g.setColour (over || used ? look::bone : look::faded); g.setFont (look::print (11.0f));
-        g.drawText (j.name, j.area.withTrimmedLeft (15), juce::Justification::centredLeft, false);
+        g.setColour (over || used ? look::bone : look::faded); g.setFont (look::print (11.5f));
+        g.drawFittedText (j.name, (j.area.withTrimmedLeft (15)).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
     }
 
     ModPage& page;
@@ -236,7 +236,7 @@ private:
         const auto& c = page.ctx.proc.mods.slots[(size_t) slots[(size_t) r]];
         if (sel) { g.setColour (look::groove); g.fillRect (0, 0, w, h); }
         g.setColour (cableColour (c.source).withAlpha (c.on ? 1.0f : 0.3f)); g.fillRect (4, 5, 4, h - 10);
-        g.setColour (c.on ? look::bone : look::faded); g.setFont (look::print (12));
+        g.setColour (c.on ? look::bone : look::faded); g.setFont (look::print (12.5f));
         g.drawText (text (c), 14, 0, w - 62, h, juce::Justification::centredLeft, true);
         g.setColour (look::amber); g.drawText (juce::String (juce::roundToInt (c.amount * 100)) + "%", w - 48, 0, 42, h, juce::Justification::centredRight);
     }
@@ -263,7 +263,7 @@ public:
     void resized() override { slider.setBounds (getLocalBounds().withTrimmedBottom (28)); }
     void paint (juce::Graphics& g) override
     {
-        g.setFont (look::print (11.5f)); g.setColour (look::bone); g.drawText (name, getLocalBounds().removeFromBottom (28).removeFromTop (14), juce::Justification::centred, false);
+        g.setFont (look::print (12.5f)); g.setColour (look::bone); g.drawText (name, getLocalBounds().removeFromBottom (28).removeFromTop (14), juce::Justification::centred, false);
         g.setColour (look::amber); g.drawText (format (slider.getValue()), getLocalBounds().removeFromBottom (14), juce::Justification::centred, false);
     }
 private:
@@ -293,7 +293,7 @@ public:
         const float now = page.ctx.proc.live().sourceView (page.ctx.voice, ModSrc::Lfo1 + page.lfoShown);
         g.setColour (look::bone); g.fillEllipse (juce::Rectangle<float> (7, 7).withCentre ({ r.getRight() - 7, r.getHeight() * 0.5f - now * (r.getHeight() * 0.5f - 5) }));
         g.setColour (look::groove); g.drawRect (getLocalBounds(), 1);
-        if (wave == 9) { g.setFont (look::print (11)); g.setColour (look::faded); g.drawText ("Draw here", 6, 3, 80, 14, juce::Justification::left); }
+        if (wave == 9) { g.setFont (look::print (12.5f)); g.setColour (look::faded); g.drawText ("Draw here", 6, 3, 80, 14, juce::Justification::left); }
     }
     void mouseDown (const juce::MouseEvent& e) override { last = -1; draw (e.position); }
     void mouseDrag (const juce::MouseEvent& e) override { draw (e.position); }
@@ -455,16 +455,16 @@ void ModPage::paint (juce::Graphics& g)
     for (int side : { 0, getWidth() - 12 }) { g.setColour (bamboo.darker (0.25f)); g.fillRect (side, 0, 12, getHeight()); g.setColour (bamboo.darker (0.55f)); for (int gx : { 2, 5, 9 }) g.drawVerticalLine (side + gx, 0, (float) getHeight()); }
     auto title = [&] (const juce::String& t, int x, int y, int w, juce::Colour c) { g.setColour (c); g.fillRect (x, y + 5, 4, 14); g.setColour (bone); g.setFont (print (14.5f, true)); g.drawText (t, x + 10, y, w, 24, juce::Justification::centredLeft); };
     title ("Connections", 22, 300, 150, amber);
-    g.setFont (print (12)); g.setColour (faded); g.drawText (juce::String (list->count()) + " of " + juce::String (qe::ModPatch::kSlots), 184, 300, 100, 24, juce::Justification::centredRight);
+    g.setFont (print (12.5f)); g.setColour (faded); g.drawText (juce::String (list->count()) + " of " + juce::String (qe::ModPatch::kSlots), 184, 300, 100, 24, juce::Justification::centredRight);
     title ("Selected connection", 296, 300, 200, amber);
-    g.setFont (print (11.5f)); g.setColour (faded);
+    g.setFont (print (12.5f)); g.setColour (faded);
     g.drawText ("From", 296, 328, 86, 14, juce::Justification::centredLeft); g.drawText ("To", 386, 328, 86, 14, juce::Justification::centredLeft); g.drawText ("Polarity", 476, 328, 86, 14, juce::Justification::centredLeft);
     if (selection >= 0)
     {
         const auto& c = ctx.proc.mods.slots[(size_t) selection];
         g.setColour (cableColour (c.source)); g.setFont (print (12.5f, true));
         g.drawText (juce::String (qe::modSources[(size_t) c.source].name) + " > " + juce::String (ModDst::name (c.dest)), 296, 370, 206, 20, juce::Justification::centredLeft, true);
-        if (c.isAudioRate()) { g.setColour (rust); g.setFont (print (11)); g.drawText ("audio rate", 502, 370, 60, 20, juce::Justification::centredRight); }
+        if (c.isAudioRate()) { g.setColour (rust); g.setFont (print (12.5f)); g.drawText ("audio rate", 502, 370, 60, 20, juce::Justification::centredRight); }
     }
     else { g.drawText (list->count() == 0 ? "Drag from a source on the left to a destination." : "Click a cable, or one in the list.", 296, 370, 266, 20, juce::Justification::centredLeft); }
     g.setColour (groove); g.drawVerticalLine (574, 300, 622); g.drawHorizontalLine (500, 586, 1178);

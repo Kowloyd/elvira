@@ -33,7 +33,7 @@ int main (int argc, char** argv)
 
     juce::Array<ParamControl*> controls; collect (editor, controls);
     std::array<int, qe::VP::count> seen {}; std::array<int, qe::GP::count> seenG {};
-    controls.removeIf ([&proc] (ParamControl* c) { return c->findParentComponentOfClass<PerformPage>() != nullptr && c->param() != proc.globalParam (qe::GP::mph) && c->param() != proc.globalParam (qe::GP::mphOn); });   // that page repeats controls on purpose
+    controls.removeIf ([&proc] (ParamControl* c) { return c->findParentComponentOfClass<WavePage>() != nullptr || c->findParentComponentOfClass<PerformPage>() != nullptr && c->param() != proc.globalParam (qe::GP::mph) && c->param() != proc.globalParam (qe::GP::mphOn); });   // that page repeats controls on purpose
     for (auto* c : controls)
         for (int i = 0; i < qe::VP::count; ++i) if (c->param() == proc.voiceParam (0, i)) ++seen[(size_t) i];
     for (auto* c : controls)
@@ -115,6 +115,17 @@ int main (int argc, char** argv)
     editor.getPanel().showPage (0);
     proc.loadStarterPatch (argc > 2 ? 10 : 9);
     run (proc, 3.0, { 36, 43, 50, 57 });
+    // Wavetable editor: every operation through the page, then to the engine, a file and a patch
+    {
+        auto& wp = editor.getPanel().wavePage(); editor.getPanel().showPage (6); proc.loadStarterPatch (0); wp.start (1); check (proc.userFrames().size() == 16, "the editor starts from a built-in table");
+        wp.useInOscillator(); run (proc, 0.2, { 57 }); wp.start (5); wp.addFrame (true); wp.applyShape (qe::WaveEdit::Saw); wp.blend(); check (proc.userFrames().size() == 16, "blend fills the table"); wp.moveFrame (-1); wp.addFrame (false); wp.deleteFrame(); wp.applyProcess (qe::WaveEdit::Smooth); const auto now = proc.userFrames();
+        wp.undo (true); const bool different = proc.userFrames() != now; wp.undo (false); check (different && proc.userFrames() == now, "undo and redo");
+        const auto wav = juce::File::createTempFile (".wav"); check (proc.exportUserWavetable (wav) && proc.loadUserWavetable (wav).isEmpty(), "export and import"); double d = 0; for (size_t i = 0; i < now.size() && i < proc.userFrames().size(); ++i) for (size_t k = 0; k < now[i].size(); ++k) d = std::max (d, (double) std::abs (now[i][k] - proc.userFrames()[i][k])); check (proc.userFrames().size() == now.size() && d < 1e-5, "the file holds the same frames: " + juce::String (d, 8)); wav.deleteFile();
+        const auto pf = juce::File::createTempFile ("qexpatch"); proc.savePatchFile (pf); const auto kept = proc.userFrames(); wp.start (0); proc.loadPatchFile (pf); wp.refresh(); check (proc.userFrames() == kept, "the table is saved with the patch"); pf.deleteFile();
+        for (int i = 0; i < 40; ++i) wp.applyProcess (qe::WaveEdit::Invert); run (proc, 0.2, { 57 }); check (proc.flushUserTable(), "forty edits without audio, then the last one arrives");
+        proc.loadStarterPatch (0); editor.getPanel().showPage (0);
+    }
+
     // Checks that need running timers: all inside the one dispatch loop a program can have.
     struct Steps final : juce::Timer
     {
@@ -123,6 +134,7 @@ int main (int argc, char** argv)
     } steps;
     int waited = 0; auto after = [&waited] (int n) { return [&waited, n] { if (++waited < n) return false; waited = 0; return true; }; };
     float cutWas = 0; qe::SoundState beforeRandom, afterRandom;
+    auto send = [&] (int cc, int v) { juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m; m.addEvent (juce::MidiMessage::controllerEvent (3, cc, v), 5); proc.processBlock (b, m); }; auto norm = [&] (int v, int p) { return proc.voiceParam (v, p)->getValue(); };
     steps.list = {
         { after (1), [&] { proc.setRecording (-1); keys (false); proc.keyboardState.reset(); proc.learnChord (true); keys (true); } },
         { after (4), [&] { keys (false); } },
@@ -133,29 +145,42 @@ int main (int argc, char** argv)
               proc.captureSound (afterRandom); check (afterRandom.params.voice != beforeRandom.params.voice && std::abs (hz (0) - cutWas) < 0.01f && proc.canUndoRandomize(), "a new sound arrives, the locked filter stays: " + proc.randomMessage);
               proc.undoRandomize(); qe::SoundState undone; proc.captureSound (undone); double d = 0; for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < qe::VP::count; ++i) d = std::max (d, std::abs (undone.params.voice[v][i] - beforeRandom.params.voice[v][i]) / (qe::voiceParams[i].max - qe::voiceParams[i].min)); for (size_t i = 0; i < qe::GP::count; ++i) d = std::max (d, std::abs (undone.params.global[i] - beforeRandom.params.global[i]) / (qe::globalParams[i].max - qe::globalParams[i].min)); check (d < 1e-5, "undo restores the sound"); proc.lockedParts = 0;
           } },
+        // MIDI Learn: one control, linked voices, automation, state
+        { after (1), [&] { proc.armMidi ({ qe::VP::fRes, 0 }); check (proc.isWaitingForController(), "a control waits for a controller"); send (74, 64); } },
+        { after (4), [&] { check (! proc.isWaitingForController() && proc.controllerFor (qe::VP::fRes, false, 5) == 74 && std::abs (norm (0, qe::VP::fRes) - 64 / 127.0f) < 0.01f && std::abs (norm (7, qe::VP::fRes) - 64 / 127.0f) < 0.01f, "learned, and all linked voices follow"); proc.armMidi ({ qe::VP::fRes, 0 }); send (64, 127); } },
+        { after (4), [&] { check (proc.isWaitingForController(), "the pedal cannot be learned"); send (21, 10); } },
+        { after (4), [&] { check (proc.controllerFor (qe::VP::fRes, false, 0) == 21 && proc.numControllers() == 1, "a second controller replaces the first"); proc.armMidi ({ qe::GP::mph, -1 }); send (22, 127); } },
+        { after (4), [&] { check (std::abs (proc.globalParam (qe::GP::mph)->getValue() - 1) < 0.01f, "a global control is learned");
+              juce::MemoryBlock project; proc.interfaceScale = 1.25; proc.getStateInformation (project); const auto f2 = juce::File::createTempFile ("qexpatch"); proc.savePatchFile (f2); const auto text = f2.loadFileAsString(); const auto other = std::make_unique<QexProcessor>(); other->setStateInformation (project.getData(), (int) project.getSize());
+              check (other->numControllers() == 2 && other->controllerFor (qe::GP::mph, true, 0) == 22 && std::abs (other->interfaceScale - 1.25) < 1e-9 && ! text.contains ("midiMap"), "learned controllers and size are kept in the project, not in patch files");
+              proc.loadPatchFile (f2); check (proc.numControllers() == 2, "a patch file leaves the controllers alone"); f2.deleteFile(); proc.forgetAllControllers(); proc.interfaceScale = 1; check (proc.numControllers() == 0, "all forgotten"); } },
         { after (8), [] {} } };
     steps.startTimer (50);
     juce::MessageManager::getInstance()->runDispatchLoop();
     if (argc > 1)
-        for (int pg : { 0, 1, 2, 3, 4, 5 })
+        for (int pg : { 0, 1, 2, 3, 4, 5, 6 })
         {
             editor.getPanel().showPage (pg);
             if (pg == 1) { proc.loadStarterPatch (11); run (proc, 1.0, { 45, 52, 57, 64 }); page.refresh(); page.select (0); }
             if (pg == 2) { proc.loadStarterPatch (15); auto* pl = proc.globalParam (qe::GP::gPlay); pl->setValueNotifyingHost (1); run (proc, 1.3, {}); sp.refresh(); }
             if (pg == 3) { proc.loadStarterPatch (20); run (proc, 1.5, { 33, 40, 48 }); fp.showModule (qe::MFx::TapeEcho); fp.refresh(); }
             if (pg == 4) { proc.loadStarterPatch (24); run (proc, 1.5, { 60, 67 }); editor.getPanel().voicePage().refresh(); }
+            if (pg == 0) { proc.learnMode = true; proc.armMidi ({ qe::VP::fCut, 1 }); }
+            if (pg == 1) proc.cancelMidiLearn();
+            if (pg == 6) { proc.loadStarterPatch (0); auto& wp = editor.getPanel().wavePage(); wp.start (0); wp.useInOscillator(); run (proc, 0.5, { 48 }); wp.refresh(); }
             if (pg == 5) { proc.loadStarterPatch (24); proc.lockedParts = 0x84; run (proc, 1.0, { 60 }); editor.getPanel().performPage().refresh(); }
             editor.setSize (1200, 850);
             const auto img = editor.createComponentSnapshot (editor.getLocalBounds());
-            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 5 ? "perform.png" : pg == 4 ? "voice.png" : pg == 3 ? "effects.png" : pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
+            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 6 ? "wavetable.png" : pg == 5 ? "perform.png" : pg == 4 ? "voice.png" : pg == 3 ? "effects.png" : pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
             out.deleteFile(); juce::FileOutputStream s (out); juce::PNGImageFormat().writeImageToStream (img, s);
         }
     if (argc > 1)
         for (int scale : { 75, 100, 150 })
+        for (int pg : { 0, 1, 2, 3, 4, 5, 6 })
         {
-            editor.setSize (1200 * scale / 100, 850 * scale / 100);
+            editor.getPanel().showPage (pg); editor.setSize (1200 * scale / 100, 850 * scale / 100);
             const auto img = editor.createComponentSnapshot (editor.getLocalBounds());
-            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile ("panel-" + juce::String (scale) + ".png");
+            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile ("panel-" + juce::String (scale) + "-" + juce::String (pg) + ".png");
             out.deleteFile(); juce::FileOutputStream s (out); juce::PNGImageFormat().writeImageToStream (img, s);
         }
     std::printf (failures ? "\n%d checks FAILED\n" : "\nall panel checks passed\n", failures);

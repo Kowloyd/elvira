@@ -1,8 +1,8 @@
 # Queen Elmyra Expanded
 
 Eight-voice, 24-oscillator experimental synthesizer. C++20, JUCE 9, CMake.
-Version 0.6.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing),
-5 (effects) and 6 (drones, play modes, morph, randomize) of 10.
+Version 0.7.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing),
+5 (effects), 6 (drones, play modes, morph, randomize) and 7 (interface, wavetable editor) of 10.
 
 - `docs/IMPLEMENTATION_PLAN.md`: architecture, risks and all ten phases
 - `docs/PHASE_REPORT.md`: what works, what was tested, what remains
@@ -45,7 +45,7 @@ cmake --build build -j
 ### Automatic builds
 
 Push the project to GitHub. `.github/workflows/build.yml` builds and tests it on
-Windows and Linux. macOS is switched off for now; one line in that file turns it on.
+Windows. macOS and Linux are switched off for now; one line each in that file turns them on.
 Download the results from the run's "Artifacts" section.
 
 ## Install
@@ -69,7 +69,7 @@ ctest --test-dir build -C Release --output-on-failure --parallel 4
 
 | Test | Checks |
 |---|---|
-| `dsp_1` to `dsp_4` | The engine: about 9500 checks at all six sample rates, plus CPU load |
+| `dsp_1` to `dsp_4` | The engine: about 9600 checks at all six sample rates, plus CPU load |
 | `panel` | Every parameter has one working control; linked editing; patch files |
 | `vst3_host` | Loads the finished VST3 as a DAW does: sound, state, mono/stereo, 32/64-bit |
 
@@ -83,6 +83,8 @@ To build only the engine and its tests, without JUCE: `-DQEX_BUILD_PLUGIN=OFF`.
   polyphonic synth. Turn it off to give each voice its own sound.
 - **Copy to all** copies the selected voice to the other seven.
 - Dimmed controls have no effect with the current settings.
+- Click the instrument's name to choose the size of the panel.
+- Right-click a knob or fader for **MIDI Learn**.
 - Point at a knob to see its value. Double-click to reset it.
 - **Serial** and **Hybrid** routing: each oscillator's Level sets how hard it
   drives the next one.
@@ -125,6 +127,18 @@ To build only the engine and its tests, without JUCE: `-DQEX_BUILD_PLUGIN=OFF`.
   for editing and switches Morph off.
 - **Everything** makes a new sound. The named buttons change only that part; **Lock** keeps it.
 - **Undo** goes back to the sound before, and forward again.
+
+### Wavetable editor
+
+- **Edit** in oscillator A opens it. Choose a table under **Start from**, or import a WAV.
+- Draw in the large window; hold Shift for a straight line. The bars below set harmonics.
+- **Blend first to last** makes a smooth table from two different frames.
+- **Use in oscillator A** plays the table. Edits are heard at once.
+
+### MIDI Learn
+
+- Switch **MIDI Learn** on (Performance page), touch any control on any page, then move a
+  controller. Switch it off when finished.
 
 ## Licensing
 

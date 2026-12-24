@@ -1,6 +1,7 @@
 // Self-contained DSP tests: no JUCE, no test framework.
 // Run with no arguments for all tests, or with part of a test name to filter.
 #include "Core/SynthEngine.h"
+#include "Oscillators/WavetableEditing.h"
 #include "Performance/Randomizer.h"
 #include "Presets/StarterPatches.h"
 #include <chrono>
@@ -1088,6 +1089,26 @@ static void testEffectsCpu()
 }
 
 //==============================================================================
+static void testWaveEditing()
+{
+    using W = WaveEdit; auto diff = [] (const W::Frame& a, const W::Frame& b) { double d = 0; for (size_t i = 0; i < a.size(); ++i) d = std::max (d, (double) std::abs (a[i] - b[i])); return d; };
+    const auto saw = W::shape (W::Saw), sine = W::shape (W::Sine), square = W::shape (W::Square); const auto h = W::harmonics (saw), q = W::harmonics (square);
+    for (int k = 1; k <= 20; ++k) CHECK (std::abs (h[(size_t) k - 1] - 2 / (kPi * k)) < 2e-3 && std::abs (q[(size_t) k - 1] - (k % 2 ? 4 / (kPi * k) : 0)) < 2e-3, "harmonic %d: saw %.4f square %.4f", k, h[(size_t) k - 1], q[(size_t) k - 1]);
+    // One harmonic is changed, the others stay.
+    auto x = sine; for (auto& s : x) s *= 0.3f; W::setHarmonic (x, 4, 0.25f); auto g = W::harmonics (x); CHECK (std::abs (g[0] - 0.3) < 1e-4 && std::abs (g[4] - 0.25) < 1e-4 && g[1] < 1e-4 && g[7] < 1e-4, "set harmonic %.4f %.4f", g[0], g[4]); W::setHarmonic (x, 4, 0); for (auto& s : x) s /= 0.3f; CHECK (diff (x, sine) < 1e-4, "and removed again");
+    // Processes
+    x = saw; W::process (x, W::Invert); W::process (x, W::Invert); CHECK (diff (x, saw) == 0, "invert twice"); W::process (x, W::Reverse); W::process (x, W::Reverse); CHECK (diff (x, saw) == 0, "reverse twice");
+    x = sine; for (auto& s : x) s = s * 0.1f + 0.3f; W::process (x, W::Normalise); CHECK (diff (x, sine) < 1e-4, "normalise removes offset"); x = W::shape (W::Pulse); x.back() = -0.9f; W::process (x, W::CloseSeam); CHECK (std::abs (x.front() - x.back()) < 1e-4, "seam closed");
+    x = saw; W::process (x, W::OddOnly); g = W::harmonics (x); CHECK (g[1] < 1e-4 && g[3] < 1e-4 && g[2] > 0.1, "odd harmonics only"); x = square; W::process (x, W::Smooth); g = W::harmonics (x); CHECK (std::abs (g[0] - q[0]) < 0.02 && W::harmonics (x)[62] < q[62] * 0.6, "smooth softens the top");
+    x = sine; W::line (x, 100, 1, 50, 0); CHECK (x[50] == 0 && x[100] == 1 && std::abs (x[75] - 0.5f) < 1e-6 && x[49] == sine[49] && x[101] == sine[101], "line"); W::line (x, -50, 5, 5000, -5); CHECK (std::abs (x[0]) <= 1 && std::abs (x[2047]) <= 1, "line outside the frame");
+    // Blend: the ends stay, the middle has the middle spectrum.
+    W::Table t (9, sine); t[8] = W::shape (W::Saw); W::blend (t, 0, 8); g = W::harmonics (t[4]); CHECK (diff (t[0], sine) == 0 && std::abs (g[1] / g[0] - (h[1] / 2) / ((1 + h[0]) / 2)) < 0.01, "blend: %.3f", g[1] / g[0]); W::blend (t, 3, 4); W::blend (t, -1, 99); 
+    // Edited frames sound as drawn: samples to engine, measured in the audio.
+    t.assign (2, sine); W::setHarmonic (t[0], 2, 0.5f); const auto flat = W::flatten (t); auto table = Wavetable::fromAudio (flat.data(), (int) flat.size(), W::kSize); const auto back = W::fromAudio (flat.data(), (int) flat.size(), W::kSize); CHECK (table && table->frames.size() == 2 && back.size() == 2 && diff (back[0], t[0]) < 1e-6, "round trip");
+    SynthEngine e; sinePatch (e.params); e.params.setAllVoices (VP::aWave, 6); e.params.setAllVoices (VP::aTable, 5); e.params.setAllVoices (VP::aWtPos, 0); e.setUserWavetable (table.get()); e.prepare (48000); const auto a = render (e, 0.6, 48000, { on (57) }); const double f1 = toneLevel (a.l, 9600, 19200, 220, 48000), f3 = toneLevel (a.l, 9600, 19200, 660, 48000); CHECK (std::abs (f3 / f1 - 0.5) < 0.01, "third harmonic at %.3f of the first", f3 / f1);
+    auto shared = SharedTables::get(); for (auto& w : shared->factory) CHECK (W::fromFactory (w).size() == 16, "factory table to edit"); CHECK (W::fromAudio (nullptr, 10, 10).empty(), "empty input");
+}
+
 static void testTuning()
 {
     Tuning t; HarmonyData h;
@@ -1262,7 +1283,7 @@ int main (int argc, char** argv)
         { "aliasing", testAliasing }, { "oscillator sync", testSync }, { "FM", testFm }, { "filter response", testFilterResponse }, { "filter resonance", testFilterResonance },
         { "envelope timing", testEnvelopeTiming }, { "clicks", testClicks }, { "voice allocation and stealing", testAllocation }, { "MIDI", testMidi }, { "MPE", testMpe },
         { "glide", testGlide }, { "stereo", testStereo }, { "independent voices", testIndependentVoices }, { "user wavetable", testUserWavetable },
-        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "voice effects", testVoiceEffects }, { "reverbs", testReverbs }, { "master effects", testMasterEffects }, { "routing chains", testRouting }, { "feedback matrix", testFeedbackMatrix }, { "effects stress", testEffectsStress }, { "effects load", testEffectsCpu }, { "tuning", testTuning }, { "chords", testChords }, { "play modes", testPlayModes }, { "drones", testDrones }, { "morph", testMorph }, { "performance stress", testPerformanceStress }, { "randomizer", testRandomizer }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
+        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "voice effects", testVoiceEffects }, { "reverbs", testReverbs }, { "master effects", testMasterEffects }, { "routing chains", testRouting }, { "feedback matrix", testFeedbackMatrix }, { "effects stress", testEffectsStress }, { "effects load", testEffectsCpu }, { "wave editing", testWaveEditing }, { "tuning", testTuning }, { "chords", testChords }, { "play modes", testPlayModes }, { "drones", testDrones }, { "morph", testMorph }, { "performance stress", testPerformanceStress }, { "randomizer", testRandomizer }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
     // "--part 2 4" runs the second of four parts, so that a test runner can work in parallel.
     const bool parts = argc == 4 && std::strcmp (argv[1], "--part") == 0; int index = 0;
     for (auto& t : tests)

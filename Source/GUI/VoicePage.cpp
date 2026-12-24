@@ -31,7 +31,7 @@ public:
             if (lo <= hi) { g.setColour (col.withMultipliedAlpha (mode == 6 ? 0.55f : 0.25f)); g.fillRect (bar); g.setColour (col); g.fillRect (bar.withWidth (3)); g.fillRect (bar.withLeft (bar.getRight() - 3)); }
             juce::String t; t << (v + 1) << "   " << (lo == 0 && hi == 127 ? juce::String ("all keys") : lo > hi ? juce::String ("no keys") : keyName (lo) + " to " + keyName (hi));
             if (drone) { t << "   drone"; if (juce::roundToInt (page.globalValue (GP::drChord)) == 0) t << (get (v, VP::drByHz) ? " " + juce::String (page.voiceValue (v, VP::drFreq), 1) + " Hz" : " " + keyName (get (v, VP::drNote))); }
-            g.setColour (on ? look::bone : look::faded); g.setFont (look::print (11.5f)); g.drawText (t, (int) juce::jlimit (0.0f, 900.0f, bar.getX()) + 8, (int) y - 1, 240, kRow - 2, juce::Justification::centredLeft);
+            g.setColour (on ? look::bone : look::faded); g.setFont (look::print (12.5f)); g.drawText (t, (int) juce::jlimit (0.0f, 900.0f, bar.getX()) + 8, (int) y - 1, 240, kRow - 2, juce::Justification::centredLeft);
         }
         g.setColour (look::groove); g.drawRect (getLocalBounds(), 1);
     }

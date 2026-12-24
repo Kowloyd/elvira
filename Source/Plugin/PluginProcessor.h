@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Core/SynthEngine.h"
+#include "Oscillators/WavetableEditing.h"
 #include "Performance/Randomizer.h"
 
 class QexProcessor final : public juce::AudioProcessor, private juce::Timer
@@ -82,6 +83,27 @@ public:
     juce::String randomMessage;
     const qe::SynthEngine& live() const { return engine; }
     void setViewedVoice (int v) { engine.viewedVoice = v; }
+
+    // User wavetable. The editor changes the frames, then calls userTableEdited().
+    const qe::WaveEdit::Table& userFrames() const { return frames; }
+    void setUserTable (qe::WaveEdit::Table, const juce::String& name);
+    bool flushUserTable (bool force = false);     // hands pending edits to the audio thread; false while it is busy
+    bool exportUserWavetable (const juce::File&) const;
+
+    // MIDI Learn. A controller drives one control or, for linked voices, the same one of all eight.
+    struct MidiTarget { int index = -1; int voice = 0; };   // voice: -1 global, 0 all voices, 1 to 8 one voice
+    bool learnMode = false;                       // on: touching a control arms it
+    void armMidi (MidiTarget);
+    void cancelMidiLearn();
+    bool isArmed (int index, int voice) const { return armed.index == index && armed.voice == voice; }
+    bool isWaitingForController() const { return armed.index >= 0; }
+    int controllerFor (int index, bool global, int voice) const;   // -1: none
+    void forgetController (int cc);
+    void forgetAllControllers();
+    int numControllers() const;
+    static bool canLearn (int cc) { return cc >= 0 && cc < 120 && cc != 64; }   // the pedal and channel mode messages keep their job
+    double interfaceScale = 1.0;                  // remembered with the project
+
     juce::String patchName { "Init" };
     juce::String wavetableName;
 
@@ -96,9 +118,8 @@ private:
     template <typename T> void render (juce::AudioBuffer<T>&, juce::MidiBuffer&);
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     static juce::String voiceId (int voice, int index) { return "v" + juce::String (voice + 1) + "_" + qe::voiceParams[(size_t) index].id; }
-    void setUserFrames (std::vector<float> samples, int frameSize);
-    juce::ValueTree createState();
-    void applyState (const juce::ValueTree&);
+    juce::ValueTree createState (bool project);
+    void applyState (const juce::ValueTree&, bool project);
     static juce::ValueTree sequencesToTree (const qe::SequencePatch&);
     static qe::SequencePatch sequencesFromTree (const juce::ValueTree&);
     static juce::ValueTree soundToTree (const qe::SoundState&, const juce::Identifier&);
@@ -107,6 +128,8 @@ private:
     static qe::EffectOrder orderFromText (const juce::String&);
     void commitMorph();
     void pollChord();
+    void pollMidi();
+    void updateTimer();
     void timerCallback() override;
     static juce::ValueTree modsToTree (const qe::ModPatch&);
     static qe::ModPatch modsFromTree (const juce::ValueTree&);
@@ -150,8 +173,12 @@ private:
     struct Retired { std::shared_ptr<qe::Wavetable> table; unsigned atBlock; };
     std::shared_ptr<qe::Wavetable> userTable;
     std::vector<Retired> retired;
-    std::vector<float> userSamples;
-    int userFrameSize = 2048;
+    qe::WaveEdit::Table frames; bool framesDirty = false;
+
+    std::array<std::atomic<int>, 128> ccIn;       // newest value per controller from the audio thread, -1: nothing new
+    std::array<MidiTarget, 128> ccMap {}; std::array<int, 128> ccIdle {};   // ticks since the last movement, 0: at rest
+    MidiTarget armed;
+    template <typename F> void eachTarget (const MidiTarget& t, F f) { if (t.index < 0) return; if (t.voice < 0) f (globalParam (t.index)); else for (int v = 0; v < qe::kNumVoices; ++v) if (t.voice == 0 || t.voice == v + 1) f (voiceParam (v, t.index)); }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (QexProcessor)
 };

@@ -1,4 +1,4 @@
-# Builds and tests on Windows and Linux. macOS is prepared but switched off. Finished plugins appear under
+# Builds and tests on Windows. macOS and Linux are prepared but switched off. Finished plugins appear under
 # "Artifacts" on the run's page. Binaries are not signed.
 name: build
 on:
@@ -12,10 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS is switched off for now. Remove the # on the next line to build it again.
+          # macOS and Linux are switched off for now. Remove the # before a line to build it again.
           # - { name: macOS-universal, os: macos-latest, args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0' }
           - { name: Windows-x64, os: windows-latest, args: '-A x64' }
-          - { name: Linux-x64, os: ubuntu-latest, args: '' }
+          # - { name: Linux-x64, os: ubuntu-latest, args: '' }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     steps:

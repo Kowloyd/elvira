@@ -5,7 +5,7 @@
 
 using namespace qe;
 
-static constexpr int kStateVersion = 5;   // 2: modulation connections, drawn LFO shapes. 3: sequences. 4: effect order. 5: harmony, morph, locks
+static constexpr int kStateVersion = 6;   // 2: modulation connections, drawn LFO shapes. 3: sequences. 4: effect order. 5: harmony, morph, locks. 6: MIDI map, interface size
 
 static std::unique_ptr<juce::RangedAudioParameter> makeParameter (const ParamDef& d, const juce::String& id, const juce::String& name)
 {
@@ -65,6 +65,7 @@ QexProcessor::QexProcessor()
         globalPtr[(size_t) i] = apvts.getParameter (globalParams[(size_t) i].id);
         globalRaw[(size_t) i] = apvts.getRawParameterValue (globalParams[(size_t) i].id);
     }
+    for (auto& c : ccIn) c = -1;
     events.reserve (4096);
     midiOutput.ensureSize (32768);
 }
@@ -136,7 +137,7 @@ void QexProcessor::render (juce::AudioBuffer<T>& buffer, juce::MidiBuffer& midi)
             else if (m.isPitchWheel())        events.push_back ({ Event::PitchBend, off, ch, 0, juce::jlimit (-1.0, 1.0, (m.getPitchWheelValue() - 8192) / 8191.0) });
             else if (m.isChannelPressure())   events.push_back ({ Event::Pressure, off, ch, 0, m.getChannelPressureValue() / 127.0 });
             else if (m.isAftertouch())        events.push_back ({ Event::PolyPressure, off, ch, m.getNoteNumber(), m.getAfterTouchValue() / 127.0 });
-            else if (m.isController())        events.push_back ({ Event::Controller, off, ch, m.getControllerNumber(), m.getControllerValue() / 127.0 });
+            else if (m.isController())        { ccIn[(size_t) m.getControllerNumber()].store (m.getControllerValue(), std::memory_order_relaxed); events.push_back ({ Event::Controller, off, ch, m.getControllerNumber(), m.getControllerValue() / 127.0 }); }
         }
         double* own[2 * kNumVoices] {}; bool anyOwn = false;
         for (int v = 0; v < juce::jmin (kNumVoices, getBusCount (false) - 1); ++v)
@@ -235,7 +236,7 @@ juce::String QexProcessor::loadScale (const juce::File& file)
 void QexProcessor::learnChord (bool on)
 {
     learning = on; learned.fill (false);
-    if (on) startTimerHz (30);
+    updateTimer();
 }
 
 void QexProcessor::pollChord()
@@ -248,6 +249,45 @@ void QexProcessor::pollChord()
     setValue (globalParam (GP::chNotes), harmony.memoryCount); setValue (globalParam (GP::chType), ChordEngine::Memory);
     commitHarmony();
 }
+
+void QexProcessor::updateTimer()
+{
+    const bool need = learning || engine.recordSequence >= 0 || armed.index >= 0 || numControllers() > 0;
+    if (need && ! isTimerRunning()) startTimerHz (60); else if (! need && isTimerRunning()) stopTimer();
+}
+
+// Moves controller values to the parameters. Runs on the message thread, as hosts expect from an interface.
+void QexProcessor::pollMidi()
+{
+    for (int cc = 0; cc < 120; ++cc)
+    {
+        const auto c = (size_t) cc; const int value = ccIn[c].exchange (-1, std::memory_order_relaxed);
+        if (value >= 0 && armed.index >= 0 && canLearn (cc))
+        {
+            for (int other = 0; other < 128; ++other) if (ccMap[(size_t) other].index == armed.index && ccMap[(size_t) other].voice == armed.voice) forgetController (other);
+            forgetController (cc); ccMap[c] = armed; armed = {}; updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+        }
+        const auto& t = ccMap[c]; if (t.index < 0) continue;
+        if (value >= 0) { if (ccIdle[c] == 0) eachTarget (t, [] (auto* p) { p->beginChangeGesture(); }); ccIdle[c] = 1; eachTarget (t, [value] (auto* p) { p->setValueNotifyingHost ((float) value / 127.0f); }); }
+        else if (ccIdle[c] > 0 && ++ccIdle[c] > 30) { ccIdle[c] = 0; eachTarget (t, [] (auto* p) { p->endChangeGesture(); }); }
+    }
+}
+
+void QexProcessor::armMidi (MidiTarget t) { for (auto& c : ccIn) c = -1; armed = t; updateTimer(); }
+void QexProcessor::cancelMidiLearn() { armed = {}; learnMode = false; updateTimer(); }
+int QexProcessor::numControllers() const { int n = 0; for (auto& t : ccMap) n += t.index >= 0; return n; }
+int QexProcessor::controllerFor (int index, bool global, int voice) const
+{
+    for (int cc = 0; cc < 128; ++cc) { const auto& t = ccMap[(size_t) cc]; if (t.index == index && (t.voice < 0) == global && (global || t.voice == 0 || t.voice == voice + 1)) return cc; }
+    return -1;
+}
+void QexProcessor::forgetController (int cc)
+{
+    if (cc < 0 || cc > 127) return;
+    const auto c = (size_t) cc; if (ccIdle[c] > 0) eachTarget (ccMap[c], [] (auto* p) { p->endChangeGesture(); });
+    ccIdle[c] = 0; ccMap[c] = {}; updateTimer();
+}
+void QexProcessor::forgetAllControllers() { for (int cc = 0; cc < 128; ++cc) forgetController (cc); }
 
 void QexProcessor::commitMorph()
 {
@@ -318,7 +358,8 @@ void QexProcessor::commitEffectOrder (bool tellHost)
 void QexProcessor::setRecording (int s)
 {
     engine.recordSequence = s;
-    if (s >= 0) startTimerHz (30); else if (isTimerRunning()) { timerCallback(); if (! learning) stopTimer(); }
+    if (s < 0 && isTimerRunning()) timerCallback();
+    updateTimer();
 }
 
 // Moves recorded notes from the audio thread into the sequence.
@@ -332,7 +373,8 @@ void QexProcessor::timerCallback()
     }
     if (any) commitSequences();
     if (learning) pollChord();
-    if (! learning && engine.recordSequence < 0) stopTimer();
+    pollMidi();
+    updateTimer();
 }
 
 // One line of text per step: flags, note, pitch, length, velocity, probability, value, ratchet.
@@ -455,17 +497,29 @@ void QexProcessor::copyVoiceToAll (int voice)
             for (int i = 0; i < VP::count; ++i) if ((i < VP::sqOn || i > VP::vArp) && i != VP::drOn && i != VP::drNote && i != VP::drFreq && i < VP::vMidi) voiceParam (v, i)->setValueNotifyingHost (voiceParam (voice, i)->getValue());   // the sound, not the sequence, drone pitch or key zone
 }
 
-void QexProcessor::setUserFrames (std::vector<float> samples, int frameSize)
+void QexProcessor::setUserTable (WaveEdit::Table t, const juce::String& name) { frames = std::move (t); wavetableName = name; framesDirty = true; flushUserTable(); }
+
+bool QexProcessor::flushUserTable (bool force)
 {
-    auto table = Wavetable::fromAudio (samples.data(), (int) samples.size(), frameSize);
-    if (! table) return;
-    engine.setUserWavetable (table.get());
     const unsigned now = engine.blockCount();
     retired.erase (std::remove_if (retired.begin(), retired.end(), [now] (const Retired& r) { return now - r.atBlock > 2; }), retired.end());
-    if (userTable) retired.push_back ({ userTable, now });
-    userTable = std::move (table);
-    userSamples = std::move (samples);
-    userFrameSize = frameSize;
+    if (! framesDirty) return true;
+    if (! force && retired.size() > 6) return false;   // the audio thread is not running: do not pile up tables
+    const auto flat = WaveEdit::flatten (frames);
+    auto table = Wavetable::fromAudio (flat.data(), (int) flat.size(), WaveEdit::kSize);
+    engine.setUserWavetable (table.get());
+    if (userTable) retired.push_back ({ std::move (userTable), now });
+    userTable = std::move (table); framesDirty = false;
+    return true;
+}
+
+bool QexProcessor::exportUserWavetable (const juce::File& file) const
+{
+    if (frames.empty()) return false;
+    file.deleteFile(); std::unique_ptr<juce::OutputStream> out (file.createOutputStream()); if (out == nullptr) return false;
+    juce::WavAudioFormat wav; const auto flat = WaveEdit::flatten (frames); const float* channel[] = { flat.data() };
+    const auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (1).withBitsPerSample (24));
+    return writer != nullptr && writer->writeFromFloatArrays (channel, 1, (int) flat.size());
 }
 
 juce::String QexProcessor::loadUserWavetable (const juce::File& file)
@@ -481,12 +535,11 @@ juce::String QexProcessor::loadUserWavetable (const juce::File& file)
     reader->read (&buf, 0, n, 0, true, true);
     std::vector<float> s (buf.getReadPointer (0), buf.getReadPointer (0) + n);
     if (std::none_of (s.begin(), s.end(), [] (float x) { return std::abs (x) > 1.0e-5f; })) return "This file is silent.";
-    setUserFrames (std::move (s), juce::jmin (2048, n));
-    wavetableName = file.getFileNameWithoutExtension();
+    setUserTable (WaveEdit::fromAudio (s.data(), (int) s.size(), juce::jmin (2048, n)), file.getFileNameWithoutExtension());
     return {};
 }
 
-juce::ValueTree QexProcessor::createState()
+juce::ValueTree QexProcessor::createState (bool project)
 {
     auto state = apvts.copyState();
     state.setProperty ("version", kStateVersion, nullptr);
@@ -504,18 +557,38 @@ juce::ValueTree QexProcessor::createState()
         h.setProperty ("scale", c.joinIntoString (" "), nullptr); h.setProperty ("scaleName", scaleName, nullptr); h.setProperty ("chord", m.joinIntoString (" "), nullptr); state.appendChild (h, nullptr);
     }
     for (int side : { 0, 1 }) if (hasMorph (side)) { auto t = soundToTree (side ? morph->b : morph->a, side ? "MORPH_B" : "MORPH_A"); t.setProperty ("name", morphName (side), nullptr); state.appendChild (t, nullptr); }
-    if (! userSamples.empty())
+    if (project)   // belongs to the studio, not to the sound, so patch files leave it out
     {
-        const juce::MemoryBlock raw (userSamples.data(), userSamples.size() * sizeof (float));
+        juce::StringArray m;
+        for (int cc = 0; cc < 128; ++cc) if (const auto& t = ccMap[(size_t) cc]; t.index >= 0) m.add (juce::String (cc) + ":" + juce::String (t.voice) + ":" + (t.voice < 0 ? globalParams[(size_t) t.index].id : voiceParams[(size_t) t.index].id));
+        state.setProperty ("midiMap", m.joinIntoString (" "), nullptr); state.setProperty ("interfaceScale", interfaceScale, nullptr);
+    }
+    else { state.removeProperty ("midiMap", nullptr); state.removeProperty ("interfaceScale", nullptr); }
+    for (const char* p : { "userTableFrame", "userTableName" }) state.removeProperty (p, nullptr);
+    if (! frames.empty())
+    {
+        const auto flat = WaveEdit::flatten (frames);
+        const juce::MemoryBlock raw (flat.data(), flat.size() * sizeof (float));
         state.setProperty ("userTable", raw.toBase64Encoding(), nullptr);
-        state.setProperty ("userTableFrame", userFrameSize, nullptr);
+        state.setProperty ("userTableFrame", WaveEdit::kSize, nullptr);
         state.setProperty ("userTableName", wavetableName, nullptr);
     }
     return state;
 }
 
-void QexProcessor::applyState (const juce::ValueTree& state)
+void QexProcessor::applyState (const juce::ValueTree& state, bool project)
 {
+    if (project)
+    {
+        forgetAllControllers(); armed = {};
+        for (const auto& item : juce::StringArray::fromTokens (state["midiMap"].toString(), " ", ""))
+        {
+            const auto f = juce::StringArray::fromTokens (item, ":", ""); if (f.size() != 3) continue;
+            const int cc = f[0].getIntValue(), v = f[1].getIntValue(), i = v < 0 ? findGlobalParam (f[2].toRawUTF8()) : findVoiceParam (f[2].toRawUTF8());
+            if (canLearn (cc) && v >= -1 && v <= kNumVoices && i >= 0) ccMap[(size_t) cc] = { i, v };
+        }
+        updateTimer(); const double scale = state.getProperty ("interfaceScale", 1.0); interfaceScale = std::isfinite (scale) ? juce::jlimit (0.75, 1.5, scale) : 1.0;
+    }
     // Start from defaults, so a state saved before a parameter existed loads predictably.
     for (auto* p : getParameters()) p->setValueNotifyingHost (p->getDefaultValue());
     apvts.replaceState (state);
@@ -544,32 +617,31 @@ void QexProcessor::applyState (const juce::ValueTree& state)
     {
         std::vector<float> s (raw.getSize() / sizeof (float));
         std::memcpy (s.data(), raw.getData(), s.size() * sizeof (float));
-        setUserFrames (std::move (s), juce::jlimit (16, 2048, (int) state.getProperty ("userTableFrame", 2048)));
-        wavetableName = state.getProperty ("userTableName").toString();
+        setUserTable (WaveEdit::fromAudio (s.data(), (int) s.size(), juce::jlimit (16, 2048, (int) state.getProperty ("userTableFrame", 2048))), state.getProperty ("userTableName").toString());
     }
     else if (userTable != nullptr)
     {
         engine.setUserWavetable (nullptr);
         retired.push_back ({ std::move (userTable), engine.blockCount() });
-        userTable.reset(); userSamples.clear(); wavetableName.clear();
+        userTable.reset(); frames.clear(); framesDirty = false; wavetableName.clear();
     }
 }
 
 void QexProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    if (const auto xml = createState().createXml()) copyXmlToBinary (*xml, dest);
+    if (const auto xml = createState (true).createXml()) copyXmlToBinary (*xml, dest);
 }
 
 void QexProcessor::setStateInformation (const void* data, int size)
 {
     if (const auto xml = getXmlFromBinary (data, size))
-        if (xml->hasTagName (apvts.state.getType())) applyState (juce::ValueTree::fromXml (*xml));
+        if (xml->hasTagName (apvts.state.getType())) applyState (juce::ValueTree::fromXml (*xml), true);
 }
 
 bool QexProcessor::savePatchFile (const juce::File& f)
 {
     patchName = f.getFileNameWithoutExtension();
-    const auto xml = createState().createXml();
+    const auto xml = createState (false).createXml();
     return xml != nullptr && xml->writeTo (f);
 }
 
@@ -577,7 +649,7 @@ bool QexProcessor::loadPatchFile (const juce::File& f)
 {
     const auto xml = juce::XmlDocument::parse (f);
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return false;
-    applyState (juce::ValueTree::fromXml (*xml));
+    applyState (juce::ValueTree::fromXml (*xml), false);
     return true;
 }
 

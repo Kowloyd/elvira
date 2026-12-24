@@ -40,6 +40,8 @@ PerformPage::PerformPage (EditContext& p) : PageBase (p.proc), panel (p), ctx { 
     dynamic_cast<Knob*> (global (GP::drRoot))->format = [this] (float v) { return juce::MidiMessage::getMidiNoteName (juce::roundToInt (proc.globalParam (GP::drRoot)->convertFrom0to1 (v)), true, true, 4); };
     // Master effects
     for (int k = 0; k < qe::MFx::count; ++k) { const int b = GP::xHallOn + k * qe::kMasterFxParamCount, ex = 22 + k * 96; toggle (c, b, true, qe::masterFx[k].name, ex, 492, 96); knob (c, b + 6, true, "Mix", k <= qe::MFx::Dark ? verdigris : qe::MasterRack::isDelay (k) ? amber : juce::Colour (0xffc58ac2), ex + 8, 520, 70); }
+    learn.setBounds (748, 458, 104, 20); learn.setTooltip ("While on: touch any control on any page, then move a knob or fader on your controller"); learn.onClick = [this] { if (learn.getToggleState()) proc.learnMode = true; else proc.cancelMidiLearn(); }; addAndMakeVisible (learn);
+    forget.setBounds (1098, 456, 80, 24); forget.setTooltip ("Removes every learned controller"); forget.onClick = [this] { proc.forgetAllControllers(); }; addAndMakeVisible (forget);
     refresh();
 }
 PerformPage::~PerformPage() = default;
@@ -54,6 +56,7 @@ void PerformPage::rebindVoice() { ctx.voice = panel.voice; one.setButtonText ("V
 
 void PerformPage::refresh()
 {
+    learn.setToggleState (proc.learnMode, juce::dontSendNotification); forget.setEnabled (proc.numControllers() > 0);
     const bool busy = proc.isRandomizing(), ready = proc.hasMorph (0) && proc.hasMorph (1);
     for (auto* b : parts) b->setEnabled (! busy); all.setEnabled (! busy); one.setEnabled (! busy); undo.setEnabled (! busy && proc.canUndoRandomize()); one.setButtonText ("Voice " + juce::String (ctx.voice + 1));
     for (int i = 0; i < locks.size(); ++i) locks[i]->setToggleState ((proc.lockedParts >> i) & 1, juce::dontSendNotification);
@@ -61,7 +64,7 @@ void PerformPage::refresh()
     bool wired = false; for (auto& w : proc.mods.slots) wired |= w.active() && w.dest == qe::ModDst::Global + (int) GP::mph; morph->setLive (wired && ready && globalValue (GP::mphOn) > 0.5f ? (float) proc.live().morphView() : -1.0f);
     global (GP::arRate)->setRelevant (globalValue (GP::arSync) < 0.5f); global (GP::arDiv)->setRelevant (globalValue (GP::arSync) > 0.5f); global (GP::drRoot)->setRelevant (globalValue (GP::drChord) > 0.5f && globalValue (GP::drKeys) < 0.5f);
     for (int p : { GP::gnDensity, GP::gnMutate }) global (p)->setRelevant (juce::roundToInt (globalValue (GP::gMode)) == 7);
-    const auto now = proc.randomMessage + proc.morphName (0) + "|" + proc.morphName (1) + (ready ? "1" : "0") + (globalValue (GP::mphOn) > 0.5f ? "1" : "0"); if (now != shown) { shown = now; repaint(); }
+    const auto now = juce::String (proc.numControllers()) + (proc.isWaitingForController() ? "w" : "") + (proc.learnMode ? "l" : "") + proc.randomMessage + proc.morphName (0) + "|" + proc.morphName (1) + (ready ? "1" : "0") + (globalValue (GP::mphOn) > 0.5f ? "1" : "0"); if (now != shown) { shown = now; repaint(); }
 }
 
 void PerformPage::paint (juce::Graphics& g)
@@ -71,6 +74,7 @@ void PerformPage::paint (juce::Graphics& g)
     g.setColour (groove); g.drawHorizontalLine (160, 22, 1178); g.drawHorizontalLine (322, 22, 1178); g.drawHorizontalLine (450, 22, 1178); g.drawVerticalLine (735, 6, 316); g.drawVerticalLine (448, 332, 444); g.drawVerticalLine (787, 332, 444);
     for (int v = 0; v < 8; ++v) { g.setFont (print (13, true)); g.setColour (v == ctx.voice ? amber : bone); g.drawText (juce::String (v + 1), 22 + v * 88 + 4, 28, 20, 14, juce::Justification::centred); }
     auto name = [this] (int s) { return proc.hasMorph (s) ? proc.morphName (s) : juce::String ("empty"); }; g.setFont (print (13)); g.setColour (proc.hasMorph (0) ? bone : faded); g.drawText ("A: " + name (0), m, 44, 210, 18, juce::Justification::centredLeft, true); g.setColour (proc.hasMorph (1) ? bone : faded); g.drawText (name (1) + " :B", m + 220, 44, 210, 18, juce::Justification::centredRight, true);
-    g.setFont (print (12)); g.setColour (faded); const bool ready = proc.hasMorph (0) && proc.hasMorph (1); g.drawText (! ready ? "Store a sound in A and in B" : globalValue (GP::mphOn) > 0.5f ? "Sound knobs rest while Morph is on" : "Ready. Switch Morph on.", m + 148, 10, 282, 18, juce::Justification::centredRight);
+    g.setFont (print (12.5f)); g.setColour (faded); const bool ready = proc.hasMorph (0) && proc.hasMorph (1); g.drawText (! ready ? "Store a sound in A and in B" : globalValue (GP::mphOn) > 0.5f ? "Sound knobs rest while Morph is on" : "Ready. Switch Morph on.", m + 148, 10, 282, 18, juce::Justification::centredRight);
     g.setColour (amber); g.drawText (proc.randomMessage, 448, 268, 280, 20, juce::Justification::centredLeft, true); g.setColour (faded); g.drawText ("Every result is played and checked before you hear it.", 22, 298, 500, 18, juce::Justification::centredLeft);
+    const int n = proc.numControllers(); g.setColour (proc.isWaitingForController() ? amber : faded); g.drawText (proc.isWaitingForController() ? "Now move a controller" : proc.learnMode ? "Touch a control" : n == 0 ? "No controllers learned" : juce::String (n) + (n == 1 ? " controller learned" : " controllers learned"), 858, 459, 230, 18, juce::Justification::centredLeft);
 }

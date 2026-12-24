@@ -72,7 +72,7 @@ public:
                 if (flag (s, r)) { g.setColour ((r == 0 ? look::zinc : r == 1 ? col : r == 2 ? look::amber : look::verdigris).withAlpha (fade)); g.fillRect (cell); }
             }
         }
-        g.setFont (look::print (11.5f)); g.setColour (look::bone);
+        g.setFont (look::print (12.5f)); g.setColour (look::bone);
         const char* rows[] = { "On", "Gate", "Accent", "Slide" }; for (int r = 0; r < 4; ++r) g.drawText (rows[r], 4, (int) gh + r * kRowH, kLeft - 6, kRowH, juce::Justification::centredLeft);
         g.setColour (look::faded);
         juce::String top, bottom; switch (page.lane) { case Note: top = noteName (kHigh); bottom = noteName (kLow); break; case Pitch: top = "+1 st"; bottom = "-1 st"; break; case Ratchet: top = "8"; bottom = "1"; break; case Value: top = "+100%"; bottom = "-100%"; break; default: top = "100%"; bottom = "0%"; break; }
@@ -183,7 +183,7 @@ SeqPage::SeqPage (EditContext& p, std::function<void (int)> select) : panel (p),
     menu (GP::arSeq, true, x + 480, 480, 104)->setTooltip ("Transpose: follows the notes of sequencer 1. Rhythm: steps when sequencer 1 plays."); menu (GP::gMidiOut, true, x + 704, 480, 146)->setTooltip ("Sends the generated notes to the host, where it supports this");
     toggle (VP::vArp, false, "Selected voice in arpeggiator", x + 900, 481, 220)->setTooltip ("Off: the arpeggiator never uses this voice");
     const struct { int p; const char* n; } ks[] = { { GP::arOct, "Octaves" }, { GP::arRate, "Rate" }, { GP::arGate, "Gate" }, { GP::arSwing, "Swing" }, { GP::arProb, "Probability" }, { GP::arRatchet, "Ratchet" }, { GP::arRepeat, "Repeat" }, { GP::arTrans, "Transpose" }, { GP::arVel, "Velocity" }, { GP::arAccent, "Accent every" } };
-    int i = 0; for (auto& k : ks) knob (k.p, true, k.n, a, x + 6 + 84 * i++, 534, 76);
+    int i = 0; for (auto& k : ks) { knob (k.p, true, k.n, a, x + 116 * i++, 526, 112); controls.getLast()->setSize (112, 78); }
     byParam[2000 + GP::arVel]->setTooltip ("Zero: as played. Above: fixed velocity."); byParam[2000 + GP::arAccent]->setTooltip ("Accents every n-th step. Zero: off.");
 }
 SeqPage::~SeqPage() { ctx.proc.setRecording (-1); }
@@ -222,6 +222,6 @@ void SeqPage::paint (juce::Graphics& g)
     auto title = [&] (const juce::String& t, int x, int y, juce::Colour c) { g.setColour (c); g.fillRect (x, y + 5, 4, 14); g.setColour (bone); g.setFont (print (14.5f, true)); g.drawText (t, x + 10, y, 120, 24, juce::Justification::centredLeft); };
     title ("Sequencer " + juce::String (ctx.voice + 1), 22, 150, voiceColour (ctx.voice)); title ("Settings", 806, 150, voiceColour (ctx.voice)); title ("Arpeggiator", 22, 443, verdigris);
     g.setColour (groove); g.drawHorizontalLine (437, 22, 1178); g.drawHorizontalLine (146, 22, 1178);
-    g.setFont (print (11.5f)); g.setColour (faded);
+    g.setFont (print (12.5f)); g.setColour (faded);
     for (auto [t, x, y] : { std::tuple { "Order", 806, 179 }, { "Plays", 930, 179 }, { "Keyboard", 1054, 179 }, { "Order", 22, 465 }, { "Direction", 138, 465 }, { "From sequencer 1", 502, 465 }, { "MIDI output", 726, 465 } }) g.drawText (t, x, y, 120, 14, juce::Justification::centredLeft);
 }

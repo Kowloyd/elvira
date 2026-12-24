@@ -21,5 +21,6 @@ private:
     juce::TextButton storeA { "Store" }, storeB { "Store" }, recallA { "Recall" }, recallB { "Recall" }, all { "Everything" }, one { "This voice" }, undo { "Undo" };
     juce::OwnedArray<juce::TextButton> parts; juce::OwnedArray<juce::ToggleButton> locks;
     juce::ComboBox style, amount;
+    juce::ToggleButton learn { "MIDI Learn" }; juce::TextButton forget { "Forget all" };
     juce::String shown;
 };

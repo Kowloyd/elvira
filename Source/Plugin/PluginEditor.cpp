@@ -55,7 +55,7 @@ public:
         if (type == Filter)
         {
             for (float f : { 100.0f, 1000.0f, 10000.0f }) { const float x = r.getWidth() * std::log10 (f / 20.0f) / 3.0f; g.drawVerticalLine ((int) x, 0, r.getHeight()); }
-            g.setFont (look::print (10)); g.setColour (look::faded);
+            g.setFont (look::print (11)); g.setColour (look::faded);
             for (auto [f, t] : { std::pair { 100.0f, "100" }, { 1000.0f, "1k" }, { 10000.0f, "10k" } }) g.drawText (t, (int) (r.getWidth() * std::log10 (f / 20.0f) / 3.0f) + 3, getHeight() - 13, 30, 12, juce::Justification::left);
         }
         else if (type == Scope) g.drawHorizontalLine (getHeight() / 2, 0, r.getWidth());
@@ -196,18 +196,8 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     sections.push_back ({ { x, y, 402, 196 }, "Oscillator A", amber });
     menu (VP::aWave, x + 110, y + 3, 104); menu (VP::aTable, x + 218, y + 3, 72);
     loadTable.setBounds (x + 293, y + 3, 50, 22); addAndMakeVisible (loadTable);
-    loadTable.setTooltip ("Import a WAV as the User table: frames of 2048 samples, or one shorter cycle");
-    loadTable.onClick = [this]
-    {
-        chooser = std::make_unique<juce::FileChooser> ("Import wavetable", juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& c)
-        {
-            if (! c.getResult().existsAsFile()) return;
-            message = proc.loadUserWavetable (c.getResult());
-            if (message.isEmpty()) { auto* t = proc.voiceParam (ctx.voice, VP::aTable); t->setValueNotifyingHost (1.0f); if (ctx.linked) for (int v = 0; v < qe::kNumVoices; ++v) proc.voiceParam (v, VP::aTable)->setValueNotifyingHost (1.0f); message = "Table loaded: " + proc.wavetableName; }
-            messageTicks = 120; repaint();
-        });
-    };
+    loadTable.setTooltip ("Opens the wavetable editor: draw, import and export the User table");
+    loadTable.onClick = [this] { showPage (6); };
     toggle (VP::aTrack, "Key", x + 346, y + 4, 56)->setTooltip ("On: follows the keyboard. Off: fixed frequency.");
     row ({ { VP::aLevel, "Level" }, { VP::aOct, "Octave" }, { VP::aSemi, "Semi" }, { VP::aFine, "Fine" }, { VP::aDetune, "Detune" }, { VP::aFreq, "Freq" }, { VP::aPan, "Pan" } }, amber, x, y + 38);
     row ({ { VP::aMorph, "Morph" }, { VP::aHarm, "Harmonics" }, { VP::aWtPos, "Table pos" }, { VP::aPW, "Width" }, { VP::aPhase, "Phase" }, { VP::aRand, "Rnd phase" } }, amber, x, y + 116);
@@ -288,6 +278,7 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     fxPage = std::make_unique<FxPage> (ctx); addChildComponent (*fxPage); fxPage->setBounds (0, 110, kWidth, 630);
     voicePg = std::make_unique<VoicePage> (ctx, [this] (int v) { selectVoice (v); }); addChildComponent (*voicePg); voicePg->setBounds (0, 110, kWidth, 630);
     performPg = std::make_unique<PerformPage> (ctx); addChildComponent (*performPg); performPg->setBounds (0, 110, kWidth, 630);
+    wavePg = std::make_unique<WavePage> (ctx); addChildComponent (*wavePg); wavePg->setBounds (0, 110, kWidth, 630);
     const char* names[] = { "Sound", "Mod", "Seq", "Effects", "Voice", "Perform" };
     for (int i = 0; i < 6; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
     for (int i = 0; i < 6; ++i) pageButtons[i].setBounds (1016 + (i % 3) * 54, 58 + (i / 3) * 24, 52, 22);
@@ -306,7 +297,7 @@ void Panel::selectVoice (int v)
 {
     ctx.voice = v;
     proc.setViewedVoice (v);
-    modPage->rebindVoice(); seqPage->rebindVoice(); fxPage->rebindVoice(); voicePg->rebindVoice(); performPg->rebindVoice();
+    modPage->rebindVoice(); seqPage->rebindVoice(); fxPage->rebindVoice(); voicePg->rebindVoice(); performPg->rebindVoice(); wavePg->rebindVoice();
     for (auto* c : controls) c->rebind();
     for (auto* b : voiceButtons) b->repaint();
     timerCallback();
@@ -316,14 +307,14 @@ void Panel::showPage (int p)
 {
     page = p;
     for (auto* c : soundPage) c->setVisible (p == 0);
-    modPage->setVisible (p == 1); seqPage->setVisible (p == 2); fxPage->setVisible (p == 3); voicePg->setVisible (p == 4); performPg->setVisible (p == 5);
+    modPage->setVisible (p == 1); seqPage->setVisible (p == 2); fxPage->setVisible (p == 3); voicePg->setVisible (p == 4); performPg->setVisible (p == 5); wavePg->setVisible (p == 6);
     for (int i = 0; i < 6; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
     refreshPage();
 }
 
 void Panel::refreshPage()
 {
-    switch (page) { case 0: updateRelevance(); break; case 1: modPage->refresh(); break; case 2: seqPage->refresh(); break; case 3: fxPage->refresh(); break; case 4: voicePg->refresh(); break; default: performPg->refresh(); break; }
+    switch (page) { case 0: updateRelevance(); break; case 1: modPage->refresh(); break; case 2: seqPage->refresh(); break; case 3: fxPage->refresh(); break; case 4: voicePg->refresh(); break; case 5: performPg->refresh(); break; default: wavePg->refresh(); break; }
 }
 
 void Panel::updateLiveValues()
@@ -336,7 +327,7 @@ void Panel::updateLiveValues()
         if (qe::ModDst::isGlobal (c.dest)) g[(size_t) (c.dest - qe::ModDst::Global)] = true;
         else if (qe::ModDst::isVoice (c.dest) && ! c.isAudioRate() && (c.targetVoice == 0 || c.targetVoice == ctx.voice + 1)) v[(size_t) c.dest] = true;
     }
-    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls(), &seqPage->getControls(), &fxPage->getControls(), &voicePg->getControls(), &performPg->getControls() }) for (auto* c : *set)
+    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls(), &seqPage->getControls(), &fxPage->getControls(), &voicePg->getControls(), &performPg->getControls(), &wavePg->getControls() }) for (auto* c : *set)
         if (auto* k = dynamic_cast<Knob*> (c))
         {
             const int d = k->destination(); const bool global = qe::ModDst::isGlobal (d); const size_t i = (size_t) (global ? d - qe::ModDst::Global : d);
@@ -378,6 +369,8 @@ void Panel::timerCallback()
     if (page == 0) for (auto* d : displays) d->refresh();
     refreshPage();
     updateLiveValues();
+    // MIDI Learn is shown on every control, so a change redraws the panel.
+    const auto midiNow = std::make_tuple (proc.learnMode, proc.isWaitingForController(), proc.numControllers()); if (midiNow != shownMidi) { shownMidi = midiNow; repaint(); }
     if (shownPatch != proc.patchName) { shownPatch = proc.patchName; patches.setText (shownPatch, juce::dontSendNotification); }
     if (messageTicks > 0 && --messageTicks == 0) repaint();
 }
@@ -395,8 +388,8 @@ void Panel::paint (juce::Graphics& g)
     }
     g.setColour (bone); g.setFont (print (20, true)); g.drawText (JucePlugin_Name, 22, 12, 270, 28, juce::Justification::centredLeft);
     if (messageTicks > 0) { g.setFont (print (12)); g.setColour (amber); g.drawText (message, 300, 37, 304, 14, juce::Justification::centredLeft, true); }
-    g.setFont (print (11)); g.setColour (faded);
-    for (auto [t, cx, w] : { std::tuple { "Play mode", 700, 86 }, { "Stealing", 850, 100 }, { "Priority", 954, 62 }, { "Quality", 1020, 86 } }) g.drawText (t, cx, 37, w, 14, juce::Justification::centred);
+    g.setFont (print (12)); g.setColour (faded);
+    for (auto [t, cx, w] : { std::tuple { "Play mode", 700, 86 }, { "Stealing", 850, 100 }, { "Priority", 954, 62 }, { "Quality", 1020, 86 }, { "Glide mode", 924, 82 } }) g.drawText (t, cx, juce::String (t) == "Glide mode" ? 91 : 37, w, 14, juce::Justification::centred);
     g.setColour (groove); g.drawHorizontalLine (53, 22, (float) kWidth - 22);
     if (page == 0) for (auto& s : sections)
     {
@@ -410,6 +403,13 @@ void Panel::paint (juce::Graphics& g)
 
 void Panel::resized() {}
 
+void Panel::mouseDown (const juce::MouseEvent& e)
+{
+    if (! juce::Rectangle<int> (12, 4, 280, 46).contains (e.getPosition())) return;
+    juce::PopupMenu m; m.addSectionHeader ("Size"); for (int p : { 75, 90, 100, 125, 150 }) m.addItem (p, juce::String (p) + "%", true, juce::roundToInt (proc.interfaceScale * 100) == p);
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe = juce::Component::SafePointer<Panel> (this)] (int p) { if (safe != nullptr && p > 0) if (auto* ed = safe->findParentComponentOfClass<QexEditor>()) ed->setSize (kWidth * p / 100, kHeight * p / 100); });
+}
+
 //==============================================================================
 QexEditor::QexEditor (QexProcessor& p) : AudioProcessorEditor (p), panel (p)
 {
@@ -417,7 +417,11 @@ QexEditor::QexEditor (QexProcessor& p) : AudioProcessorEditor (p), panel (p)
     setResizable (true, true);
     setResizeLimits (Panel::kWidth * 3 / 4, Panel::kHeight * 3 / 4, Panel::kWidth * 3 / 2, Panel::kHeight * 3 / 2);
     getConstrainer()->setFixedAspectRatio ((double) Panel::kWidth / Panel::kHeight);
-    setSize (Panel::kWidth, Panel::kHeight);
+    opened = true;
+    const double scale = p.interfaceScale; setSize (juce::roundToInt (Panel::kWidth * scale), juce::roundToInt (Panel::kHeight * scale));
 }
 
-void QexEditor::resized() { panel.setTransform (juce::AffineTransform::scale ((float) getWidth() / (float) Panel::kWidth)); }
+void QexEditor::resized()
+{
+    if (opened) panel.rememberScale ((double) getWidth() / Panel::kWidth);
+    panel.setTransform (juce::AffineTransform::scale ((float) getWidth() / (float) Panel::kWidth)); }

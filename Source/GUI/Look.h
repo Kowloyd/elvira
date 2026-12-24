@@ -72,8 +72,8 @@ public:
         p.addTriangle (cx - 3.5f, cy - 2, cx + 3.5f, cy - 2, cx, cy + 3);
         g.setColour (faded); g.fillPath (p);
     }
-    juce::Font getComboBoxFont (juce::ComboBox&) override { return print (12.5f); }
-    void positionComboBoxText (juce::ComboBox& b, juce::Label& l) override { l.setBounds (4, 0, b.getWidth() - 20, b.getHeight()); l.setFont (print (12.5f)); }
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return print (13.0f); }
+    void positionComboBoxText (juce::ComboBox& b, juce::Label& l) override { l.setBounds (4, 0, b.getWidth() - 20, b.getHeight()); l.setFont (print (13.0f)); }
     juce::Font getPopupMenuFont() override { return print (14.0f); }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& c, bool over, bool down) override
@@ -81,7 +81,7 @@ public:
         g.setColour (down ? recess : over ? c.brighter (0.12f) : c); g.fillRect (b.getLocalBounds());
         g.setColour (b.hasKeyboardFocus (true) ? bone : groove.brighter (0.2f)); g.drawRect (b.getLocalBounds(), 1);
     }
-    juce::Font getTextButtonFont (juce::TextButton&, int) override { return print (12.5f); }
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return print (13.0f); }
 
     // Slide switch with an LED
     void drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool over, bool) override
@@ -92,8 +92,8 @@ public:
         g.setColour (recess); g.fillRect (slot);
         g.setColour (b.hasKeyboardFocus (true) ? bone : groove); g.drawRect (slot, 1);
         g.setColour (on ? amber : faded.withAlpha (over ? 0.9f : 0.6f)); g.fillRect (on ? slot.removeFromRight (10).reduced (2) : slot.removeFromLeft (10).reduced (2));
-        g.setColour (on ? bone : faded); g.setFont (print (12.0f));
-        g.drawText (b.getButtonText(), r.withTrimmedLeft (28), juce::Justification::centredLeft, true);
+        g.setColour (on ? bone : faded); g.setFont (print (12.5f));
+        g.drawFittedText (b.getButtonText(), r.withTrimmedLeft (27).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
     }
 };
 } // namespace look

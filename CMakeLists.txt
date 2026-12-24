@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(QEX_PRODUCT_NAME "Queen Elmyra Expanded" CACHE STRING "Name shown by hosts")
 set(QEX_COMPANY_NAME "Independent" CACHE STRING "Manufacturer shown by hosts")
 
-project(QueenElmyraExpanded VERSION 0.6.0 LANGUAGES C CXX)
+project(QueenElmyraExpanded VERSION 0.7.0 LANGUAGES C CXX)
 
 option(QEX_BUILD_PLUGIN "Build VST3 / AU / Standalone (needs JUCE)" ON)
 option(QEX_BUILD_TESTS  "Build the DSP tests and tools" ON)
@@ -27,6 +27,7 @@ add_library(qex_dsp STATIC
     Source/Effects/EffectUnit.cpp
     Source/Effects/MasterEffects.cpp
     Source/Performance/Randomizer.cpp
+    Source/Oscillators/WavetableEditing.cpp
     Source/Voices/Voice.cpp
     Source/Presets/StarterPatches.cpp)
 target_include_directories(qex_dsp PUBLIC Source)
@@ -90,7 +91,8 @@ if(QEX_BUILD_PLUGIN)
         Source/GUI/SeqPage.cpp
         Source/GUI/FxPage.cpp
         Source/GUI/VoicePage.cpp
-        Source/GUI/PerformPage.cpp)
+        Source/GUI/PerformPage.cpp
+        Source/GUI/WavePage.cpp)
 
     set(QEX_JUCE_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
     if(UNIX AND NOT APPLE)

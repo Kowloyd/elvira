@@ -34,12 +34,38 @@ public:
     }
 
     // Dimmed: the parameter has no effect with the current settings. It stays editable.
-    void setRelevant (bool r) { if (relevant != r) { relevant = r; setAlpha (r ? 1.0f : 0.32f); } }
+    void setRelevant (bool r) { if (relevant != r) { relevant = r; setAlpha (r ? 1.0f : 0.42f); } }
 
 protected:
     virtual void show (float value) = 0;
 
-    void begin() { eachLinked ([] (auto* p) { p->beginChangeGesture(); }); attachment->beginGesture(); }
+    // MIDI Learn: the control this one stands for, linked voices as one
+    QexProcessor::MidiTarget midiTarget() const { return { index, global ? -1 : ctx.linked ? 0 : ctx.voice + 1 }; }
+    void addMidiItems (juce::PopupMenu& m) const
+    {
+        const int cc = ctx.proc.controllerFor (index, global, ctx.voice); const auto t = midiTarget(); m.addSeparator();
+        if (ctx.proc.isArmed (t.index, t.voice)) m.addItem (901, "Cancel MIDI Learn"); else m.addItem (900, "MIDI Learn");
+        if (cc >= 0) m.addItem (902, "Forget controller " + juce::String (cc));
+    }
+    bool handleMidiItem (int r)
+    {
+        if (r == 900) ctx.proc.armMidi (midiTarget()); else if (r == 901) ctx.proc.cancelMidiLearn(); else if (r == 902) ctx.proc.forgetController (ctx.proc.controllerFor (index, global, ctx.voice)); else return false;
+        repaint(); return true;
+    }
+    void showMidiMenu()
+    {
+        juce::PopupMenu m; m.addSectionHeader (def().name); addMidiItems (m);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe = juce::Component::SafePointer<ParamControl> (this)] (int r) { if (safe != nullptr) safe->handleMidiItem (r); });
+    }
+    // Frame while waiting for a controller; its number while MIDI Learn is on.
+    void paintMidi (juce::Graphics& g) const
+    {
+        const auto t = midiTarget(); const bool armed = ctx.proc.isArmed (t.index, t.voice); if (! armed && ! ctx.proc.learnMode) return;
+        const int cc = ctx.proc.controllerFor (index, global, ctx.voice); g.setColour (armed ? look::amber : look::verdigris.withAlpha (cc >= 0 ? 1.0f : 0.35f)); g.drawRect (getLocalBounds(), armed ? 2 : 1);
+        if (cc >= 0) { const auto r = getLocalBounds().removeFromTop (14).removeFromRight (30); g.setColour (look::verdigris); g.fillRect (r); g.setColour (look::recess); g.setFont (look::print (11, true)); g.drawText ("CC" + juce::String (cc), r, juce::Justification::centred, false); }
+    }
+    void paintOverChildren (juce::Graphics& g) override { paintMidi (g); }
+    void begin() { if (ctx.proc.learnMode) { ctx.proc.armMidi (midiTarget()); if (auto* p = getTopLevelComponent()) p->repaint(); } eachLinked ([] (auto* p) { p->beginChangeGesture(); }); attachment->beginGesture(); }
     void end()   { attachment->endGesture(); eachLinked ([] (auto* p) { p->endChangeGesture(); }); }
     void send (float v)
     {
@@ -89,7 +115,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         const bool showValue = dragging || slider.isMouseOver() || slider.hasKeyboardFocus (true);
-        g.setFont (look::print (11.5f));
+        g.setFont (look::print (12.5f));
         g.setColour (showValue ? look::amber : look::bone);
         juce::String t = text;
         if (showValue)
@@ -98,10 +124,11 @@ public:
             const juce::String unit (def().unit);
             if (unit.isNotEmpty() && t.length() + unit.length() < 9) t << " " << unit;
         }
-        g.drawText (t, getLocalBounds().removeFromBottom (15), juce::Justification::centred, false);
+        g.drawFittedText (t, getLocalBounds().removeFromBottom (15), juce::Justification::centred, 1, 0.75f);
     }
     void paintOverChildren (juce::Graphics& g) override
     {
+        paintMidi (g);
         if (live < 0) return;
         // Modulation: arc from the knob's setting to the value in use now
         const auto area = slider.getBounds().toFloat(); const auto rp = slider.getRotaryParameters();
@@ -118,7 +145,8 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (! e.mods.isPopupMenu() || ! qe::ModDst::valid (destination())) return;
+        if (! e.mods.isPopupMenu()) return;
+        if (! qe::ModDst::valid (destination())) { showMidiMenu(); return; }
         juce::PopupMenu m, add;
         for (int s = 1; s < qe::ModSrc::count; ++s) add.addItem (s, qe::modSources[(size_t) s].name);
         m.addSectionHeader (def().name); m.addSubMenu ("Modulate with", add);
@@ -128,9 +156,10 @@ public:
             const auto& c = ctx.proc.mods.slots[(size_t) i];
             if (c.source && c.dest == destination()) { if (! any) m.addSeparator(); any = true; m.addItem (1000 + i, "Remove " + juce::String (qe::modSources[(size_t) c.source].name)); }
         }
+        addMidiItems (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe = juce::Component::SafePointer<Knob> (this)] (int r)
         {
-            if (safe == nullptr || r == 0) return;
+            if (safe == nullptr || r == 0 || safe->handleMidiItem (r)) return;
             auto& ctx = safe->ctx;
             if (r >= 1000) { ctx.proc.mods.slots[(size_t) (r - 1000)] = {}; ctx.proc.commitModulation(); }
             else quickConnect (ctx.proc, r, safe->destination(), safe->global || ctx.linked ? 0 : ctx.voice + 1);
@@ -203,13 +232,14 @@ public:
     }
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
-    void mouseDown (const juce::MouseEvent&) override { start = value; begin(); }
+    void mouseDown (const juce::MouseEvent& e) override { menu = e.mods.isPopupMenu(); if (menu) { showMidiMenu(); return; } start = value; begin(); }
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (menu) return;
         const float d = vertical ? -(float) e.getDistanceFromDragStartY() / ((float) getHeight() - 14) : (float) e.getDistanceFromDragStartX() / ((float) getWidth() - 24);
         sendUnit (start + d * (e.mods.isShiftDown() ? 0.2f : 1.0f));
     }
-    void mouseUp (const juce::MouseEvent&) override { end(); }
+    void mouseUp (const juce::MouseEvent&) override { if (! menu) end(); }
     void mouseDoubleClick (const juce::MouseEvent&) override { sendComplete ((float) def().def); }
     bool keyPressed (const juce::KeyPress& k) override
     {
@@ -222,7 +252,7 @@ public:
 private:
     void sendUnit (float u) { send (param()->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, u))); }
     void show (float v) override { value = param()->convertTo0to1 (v); repaint(); }
-    bool vertical; juce::Colour colour; float value = 0, start = 0, live = -1;
+    bool vertical, menu = false; juce::Colour colour; float value = 0, start = 0, live = -1;
 };
 
 // Shared by the pages: control placement, section titles, the panel's cheeks.
@@ -247,7 +277,7 @@ protected:
         for (int side : { 0, getWidth() - 12 }) { g.setColour (look::bamboo.darker (0.25f)); g.fillRect (side, 0, 12, getHeight()); g.setColour (look::bamboo.darker (0.55f)); for (int gx : { 2, 5, 9 }) g.drawVerticalLine (side + gx, 0, (float) getHeight()); }
     }
     static void title (juce::Graphics& g, const juce::String& t, int x, int y, juce::Colour c, int w = 200) { g.setColour (c); g.fillRect (x, y + 5, 4, 14); g.setColour (look::bone); g.setFont (look::print (14.5f, true)); g.drawText (t, x + 10, y, w, 24, juce::Justification::centredLeft); }
-    static void label (juce::Graphics& g, const juce::String& t, int x, int y, int w = 120) { g.setFont (look::print (11.5f)); g.setColour (look::faded); g.drawText (t, x, y, w, 14, juce::Justification::centredLeft); }
+    static void label (juce::Graphics& g, const juce::String& t, int x, int y, int w = 120) { g.setFont (look::print (12.5f)); g.setColour (look::faded); g.drawText (t, x, y, w, 15, juce::Justification::centredLeft); }
 
     QexProcessor& proc;
     juce::OwnedArray<ParamControl> controls;

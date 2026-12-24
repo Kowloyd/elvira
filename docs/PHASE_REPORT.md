@@ -3,6 +3,63 @@
 Newest phase first. The limits and "not tested" lists of older phases still apply
 unless a newer phase says otherwise.
 
+# Phase 7: wavetable editor, MIDI Learn and interface polish (version 0.7.0)
+
+24 December 2026. Developed and tested on Linux x64. The automatic GitHub build is now
+Windows only, at the owner's request; macOS and Linux are switched off there.
+
+## Completed
+
+- **Wavetable editor** for the User table: freehand and straight-line drawing, 64 harmonic
+  bars, six shapes, seven processes for one or all frames, up to 64 frames, spectral blend
+  between the first and the last frame, undo, WAV import and export. It opens with **Edit**
+  in oscillator A and starts from a built-in table or a file.
+- **MIDI Learn** for every control: right-click a knob or fader, or switch MIDI Learn on
+  (Performance page) and touch any control. Linked voices are learned as one. The
+  assignments are saved with the project, not in patch files.
+- **Interface:** larger small print, less dimming of inactive controls, labels shrink
+  instead of being cut, larger arpeggiator knobs, centred signal path, a cut-off patchbay
+  tab repaired. A click on the instrument's name opens a size menu (75 to 150 %); the size
+  is saved with the project.
+
+The owner accepted the existing visual design, so this phase refines it and does not
+replace it.
+
+## Test results
+
+| Test | Result |
+|---|---|
+| All DSP checks | 9,575 passed, 0 failed |
+| Harmonics of saw and square, harmonic editing | within 0.002 of theory; other harmonics unchanged |
+| A drawn third harmonic, measured in the engine's audio | within 1 % |
+| Editor through the real page | start, shape, blend, move, undo, export, import and patch file passed |
+| Forty edits while no audio runs | memory stays limited, the last edit arrives |
+| MIDI Learn | linked voices, replacement, refused pedal, project and patch files passed |
+| Screenshots | all seven pages rendered at 75, 100 and 150 %; each looked at in at least one size |
+
+## Decisions
+
+- Every frame plays at full level and without offset. Level differences between frames are
+  therefore not audible.
+- Learned controllers move parameters on the interface thread, which hosts expect for
+  automation. They follow within about 17 ms.
+- Controller 64 (sustain) and channel mode messages 120 to 127 cannot be learned.
+
+## Known limits
+
+- Learned controllers do not work reliably during an offline bounce. Record them as
+  automation first.
+- A learned controller also keeps its built-in job, such as the modulation wheel.
+- Menus and switches have no right-click menu. Learn them with the MIDI Learn switch on.
+- The editor replaces oscillator A's Import button; import is now inside the editor.
+- Not tested: real MIDI hardware, a real DAW, mouse work by a person.
+
+## New and modified files
+
+New: `Source/Oscillators/WavetableEditing.*`, `Source/GUI/WavePage.*`. Modified:
+`PluginProcessor.*`, `PluginEditor.*`, `Controls.h`, `Look.h`, all pages, `DspTests.cpp`,
+`PanelCheck.cpp`, `CMakeLists.txt`, `build.yml`.
+
 # Phase 6: drones, chords, tuning, morph, randomize and performance (version 0.6.0)
 
 24 December 2026. Built and tested on Linux x64. Windows and Linux are also built and

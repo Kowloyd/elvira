@@ -33,7 +33,7 @@ public:
         {
             const auto col = value > 0 ? look::amber : look::verdigris; auto bar = r.reduced (2); const float w = bar.getWidth() * 0.5f * std::abs (value);
             g.setColour (col.withAlpha (0.75f)); g.fillRect (value > 0 ? bar.withX (bar.getCentreX()).withWidth (w) : bar.withX (bar.getCentreX() - w).withWidth (w));
-            g.setColour (look::bone); g.setFont (look::print (11.5f)); g.drawText (juce::String (juce::roundToInt (value * 100)), r, juce::Justification::centred);
+            g.setColour (look::bone); g.setFont (look::print (12.5f)); g.drawText (juce::String (juce::roundToInt (value * 100)), r, juce::Justification::centred);
         }
         g.setColour (hasKeyboardFocus (true) || isMouseOver() ? look::bone : look::groove); g.drawRect (r, 1);
     }
@@ -90,22 +90,22 @@ public:
         juce::StringArray analog; if (page.globalInt (GP::tbOn)) analog.add ("Tube"); if (page.globalInt (GP::dsOn)) analog.add ("Dist"); if (page.globalInt (GP::mfOn)) analog.add ("Filter"); const auto an = analog.isEmpty() ? juce::String ("Analog off") : analog.joinIntoString (" > ");
         juce::StringArray series, space; for (int k : page.ctx.proc.effectOrder) if (page.globalInt (moduleParam (k, 0))) ((route == qe::RoutingMode::Parallel || (route == qe::RoutingMode::Hybrid && qe::MasterRack::isSpace (k))) ? space : series).add (qe::masterFx[k].name);
         juce::String fx = series.joinIntoString (" > "); if (! space.isEmpty()) fx << (fx.isEmpty() ? "" : " > ") << "(" << space.joinIntoString (" + ") << ")"; if (fx.isEmpty()) fx = "Effects off";
-        const char* names[] = { "Full chain", "Skip analog", "Skip effects", "Direct", "Own output" }; const int xA = 118, wA = 128, xF = xA + wA + 16, wF = w - xF - 62, out = w - 50; int y = 10;
-        auto box = [&] (int x, int yy, int ww, const juce::String& t, juce::Colour c) { g.setColour (look::steel.brighter (0.05f)); g.fillRect (x, yy, ww, 20); g.setColour (c); g.drawRect (x, yy, ww, 20, 1); g.setColour (look::bone); g.setFont (look::print (11)); g.drawFittedText (t, x + 4, yy, ww - 8, 20, juce::Justification::centred, 1, 0.75f); };
+        const char* names[] = { "Full chain", "Skip analog", "Skip effects", "Direct", "Own output" }; const int xA = 118, wA = 128, xF = xA + wA + 16, wF = w - xF - 62, out = w - 50; int used = 0; for (int c : count) used += c > 0; const int pitch = juce::jlimit (28, 60, (getHeight() - 40) / juce::jmax (1, used)); int y = juce::jmax (10, (getHeight() - 24 - pitch * used) / 2 + (pitch - 20) / 2); const int top = y;
+        auto box = [&] (int x, int yy, int ww, const juce::String& t, juce::Colour c) { g.setColour (look::steel.brighter (0.05f)); g.fillRect (x, yy, ww, 20); g.setColour (c); g.drawRect (x, yy, ww, 20, 1); g.setColour (look::bone); g.setFont (look::print (12.5f)); g.drawFittedText (t, x + 4, yy, ww - 8, 20, juce::Justification::centred, 1, 0.75f); };
         auto wire = [&] (int x1, int x2, int yy) { g.setColour (look::faded); g.drawHorizontalLine (yy + 10, (float) x1, (float) x2); };
         int last = 0;
         for (int c = 0; c < 5; ++c)
         {
             if (count[(size_t) c] == 0) continue;
-            g.setColour (look::bone); g.setFont (look::print (11.5f)); g.drawText (juce::String (count[(size_t) c]) + "x " + names[c], 8, y, 106, 20, juce::Justification::centredLeft);
+            g.setColour (look::bone); g.setFont (look::print (12.5f)); g.drawText (juce::String (count[(size_t) c]) + "x " + names[c], 8, y, 106, 20, juce::Justification::centredLeft);
             int x = 104; if (c == 0 || c == 2) { wire (x, xA, y); box (xA, y, wA, an, look::rust); x = xA + wA; }
             if (c < 2) { wire (x, xF, y); box (xF, y, wF, fx, look::verdigris); x = xF + wF; }
             if (c < 4) { wire (x, out, y); last = y; } else { wire (x, xF, y); box (xF, y, wF, "Separate outputs of the plugin", look::zinc); }
-            y += 25;
+            y += pitch;
         }
-        g.setColour (look::faded); g.drawVerticalLine (out, 20, (float) last + 11); g.setColour (look::bone); g.setFont (look::print (12, true)); g.drawText ("Out", out + 8, 10, 40, 20, juce::Justification::centredLeft);
+        g.setColour (look::faded); g.drawVerticalLine (out, (float) top + 10, (float) last + 11); g.setColour (look::bone); g.setFont (look::print (12, true)); g.drawText ("Out", out + 8, top, 40, 20, juce::Justification::centredLeft);
         juce::StringArray notes; if (route == qe::RoutingMode::CrossVoice) notes.add ("Each voice also feeds the effects of the next voice"); if (page.globalInt (GP::gDual)) notes.add ("Odd voices left, even voices right"); if (page.globalInt (GP::fbOn)) notes.add ("Feedback on");
-        g.setColour (look::amber); g.setFont (look::print (11.5f)); g.drawText (notes.joinIntoString (".  "), 8, getHeight() - 20, w - 16, 16, juce::Justification::centredLeft, true);
+        g.setColour (look::amber); g.setFont (look::print (12.5f)); g.drawText (notes.joinIntoString (".  "), 8, getHeight() - 20, w - 16, 16, juce::Justification::centredLeft, true);
     }
 private:
     FxPage& page;
@@ -211,10 +211,10 @@ void FxPage::paint (juce::Graphics& g)
     auto title = [&] (const juce::String& t, int x, int y, juce::Colour c, int w = 180) { g.setColour (c); g.fillRect (x, y + 5, 4, 14); g.setColour (bone); g.setFont (print (14.5f, true)); g.drawText (t, x + 10, y, w, 24, juce::Justification::centredLeft); };
     title ("Voice " + juce::String (ctx.voice + 1) + " effects", 22, 6, amber); title ("Master effects", 22, 203, verdigris); title (qe::masterFx[module].name, 22, 272, groupColour (module), 100); title ("Feedback matrix", 22, 345, rust); title ("Signal path", 662, 345, zinc);
     g.setColour (groove); g.drawVerticalLine (601, 6, 192); g.drawHorizontalLine (198, 22, 1178); g.drawHorizontalLine (338, 22, 1178); g.drawVerticalLine (652, 346, 622);
-    g.setFont (print (12)); g.setColour (faded); g.drawText ("Slot 1", 22, 34, 44, 22, juce::Justification::centredLeft); g.drawText ("Slot 2", 314, 34, 44, 22, juce::Justification::centredLeft);
+    g.setFont (print (12.5f)); g.setColour (faded); g.drawText ("Slot 1", 22, 34, 44, 22, juce::Justification::centredLeft); g.drawText ("Slot 2", 314, 34, 44, 22, juce::Justification::centredLeft);
     g.drawText ("Routing", 884, 268, 54, 22, juce::Justification::centredLeft);
     static const char* to[] = { "Oscillators", "Filters", "Voice FX", "Master", "Delays", "Granular" }; static const char* from[] = { "Oscillators", "Filters", "Voice FX", "All voices", "Master", "Delays", "Granular" };
-    g.setFont (print (11.5f)); g.setColour (bone); for (int d = 0; d < 6; ++d) g.drawText (to[d], 104 + d * 78, 376, 78, 18, juce::Justification::centred);
+    g.setFont (print (12.5f)); g.setColour (bone); for (int d = 0; d < 6; ++d) g.drawText (to[d], 104 + d * 78, 376, 78, 18, juce::Justification::centred);
     for (int s = 0; s < 7; ++s) g.drawText (from[s], 22, 394 + s * 26, 80, 26, juce::Justification::centredLeft);
     g.setColour (faded); g.drawText ("From the rows into the columns", 210, 347, 240, 20, juce::Justification::centredLeft); g.drawText ("Rows 1-3 stay within a voice when they return to it.", 22, 582, 480, 18, juce::Justification::centredLeft);
 }
