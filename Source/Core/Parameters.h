@@ -56,6 +56,43 @@ struct ParamDef
     X(P##Uni,    p "_uni",    N " Unipolar", 0, 1, 0, 0, "", Kind::Bool, "") \
     X(P##Width,  p "_width",  N " Width", 0.02, 0.98, 0.25, 0, "", Kind::Float, "")
 
+// Eleven consecutive entries per voice effect slot; see kFxParamCount.
+#define QE_FX_PARAMS(X, P, p, N) \
+    X(P##Type,   p "_type",   N " Type", 0, 35, 0, 0, "", Kind::Choice, "Off|Chorus|Ensemble|Flanger|Phaser|Vibrato|Stereo Mod|Analog Delay|Digital Delay|Tape Delay|Ping Pong|Multitap|Rhythmic Delay|Tube|Fuzz|Soft Clip|Hard Clip|Wavefolder|Bitcrusher|Foldback|Frequency Shifter|Spectral Freeze|Spectral Processor|Resonator|Pitch Shifter|Octaver|Harmonizer|Granular Delay|Glitch|Buffer Repeat|Stutter|Exp. Feedback|Ring Modulator|Stereoizer|Microshift|Stereo Spread") \
+    X(P##P1,     p "_p1",     N " Control 1", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    X(P##P2,     p "_p2",     N " Control 2", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    X(P##P3,     p "_p3",     N " Control 3", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    X(P##P4,     p "_p4",     N " Control 4", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    X(P##Mix,    p "_mix",    N " Mix", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    X(P##In,     p "_in",     N " Input", -24, 24, 0, 0, "dB", Kind::Float, "") \
+    X(P##Out,    p "_out",    N " Output", -24, 24, 0, 0, "dB", Kind::Float, "") \
+    X(P##Bypass, p "_bypass", N " Bypass", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(P##Sync,   p "_sync",   N " Tempo Sync", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(P##Div,    p "_div",    N " Division", 0, 23, 12, 0, "", Kind::Choice, QE_DIVISIONS)
+
+// Eleven consecutive entries per master module; see kMasterFxParamCount.
+#define QE_MFX(X, P, p, N, A, B, C, D, E, a, b, c, d, e) \
+    X(P##On,     p "_on",     N " On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(P##P1,     p "_p1",     N " " A, 0, 1, a, 0, "", Kind::Float, "") \
+    X(P##P2,     p "_p2",     N " " B, 0, 1, b, 0, "", Kind::Float, "") \
+    X(P##P3,     p "_p3",     N " " C, 0, 1, c, 0, "", Kind::Float, "") \
+    X(P##P4,     p "_p4",     N " " D, 0, 1, d, 0, "", Kind::Float, "") \
+    X(P##P5,     p "_p5",     N " " E, 0, 1, e, 0, "", Kind::Float, "") \
+    X(P##Mix,    p "_mix",    N " Mix", 0, 1, 0.3, 0, "", Kind::Float, "") \
+    X(P##In,     p "_in",     N " Input", -24, 24, 0, 0, "dB", Kind::Float, "") \
+    X(P##Out,    p "_out",    N " Output", -24, 24, 0, 0, "dB", Kind::Float, "") \
+    X(P##Sync,   p "_sync",   N " Tempo Sync", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(P##Div,    p "_div",    N " Division", 0, 23, 11, 0, "", Kind::Choice, QE_DIVISIONS)
+
+// One row of the feedback matrix: a source to all six inputs.
+#define QE_FB_ROW(X, P, p, N) \
+    X(P##Osc,    p "_osc",    N " > Oscillators", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(P##Filter, p "_filter", N " > Filters", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(P##VoiceFx,p "_vfx",    N " > Voice FX", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(P##Master, p "_master", N " > Master", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(P##Delays, p "_delays", N " > Delays", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(P##Grains, p "_grains", N " > Granular", -1, 1, 0, 0, "", Kind::Float, "")
+
 #define QE_VOICE_PARAMS(X) \
     /* Oscillator A, primary */ \
     X(aWave,   "a_wave",   "A Wave", 0, 9, 2, 0, "", Kind::Choice, "Sine|Triangle|Saw|Reverse Saw|Square|Pulse|Wavetable|Additive|Wavefold|Harmonic") \
@@ -181,7 +218,12 @@ struct ParamDef
     X(sqRotate,  "sq_rotate",  "Seq Rotate", 0, 31, 0, 0, "", Kind::Int, "") \
     X(sqTarget,  "sq_target",  "Seq Plays", 0, 9, 0, 0, "", Kind::Choice, "Own voice|Voice 1|Voice 2|Voice 3|Voice 4|Voice 5|Voice 6|Voice 7|Voice 8|Free voices") \
     X(sqKeys,    "sq_keys",    "Seq Keyboard", 0, 2, 0, 0, "", Kind::Choice, "Ignore|Transpose|Gate + Transpose") \
-    X(vArp,      "v_arp",      "In Arpeggiator", 0, 1, 1, 0, "", Kind::Bool, "")
+    X(vArp,      "v_arp",      "In Arpeggiator", 0, 1, 1, 0, "", Kind::Bool, "") \
+    /* Voice effects and routing (version 0.5) */ \
+    QE_FX_PARAMS(X, x1, "fx1", "FX 1") \
+    QE_FX_PARAMS(X, x2, "fx2", "FX 2") \
+    X(xRoute,    "fx_route",   "FX Routing", 0, 1, 0, 0, "", Kind::Choice, "Serial|Parallel") \
+    X(vChain,    "v_chain",    "Voice Chain", 0, 4, 0, 0, "", Kind::Choice, "Full chain|Skip analog|Skip effects|Direct|Own output")
 
 #define QE_GLOBAL_PARAMS(X) \
     X(gMode,     "g_mode",      "Play Mode", 0, 2, 0, 0, "", Kind::Choice, "Poly|Mono|Unison") \
@@ -227,7 +269,60 @@ struct ParamDef
     X(arHold,    "ar_hold",     "Arp Hold", 0, 1, 0, 0, "", Kind::Bool, "") \
     X(arLatch,   "ar_latch",    "Arp Latch", 0, 1, 0, 0, "", Kind::Bool, "") \
     X(arTrans,   "ar_trans",    "Arp Transpose", -36, 36, 0, 0, "st", Kind::Int, "") \
-    X(arSeq,     "ar_seq",      "Arp From Sequencer 1", 0, 2, 0, 0, "", Kind::Choice, "Off|Transpose|Rhythm")
+    X(arSeq,     "ar_seq",      "Arp From Sequencer 1", 0, 2, 0, 0, "", Kind::Choice, "Off|Transpose|Rhythm") \
+    /* Master processing, routing and feedback (version 0.5) */ \
+    X(tbOn,      "tb_on",       "Tube On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(tbType,    "tb_type",     "Tube Type", 0, 3, 1, 0, "", Kind::Choice, "Clean Triode|Warm Triode|Pentode|Starved") \
+    X(tbIn,      "tb_in",       "Tube Input", -24, 24, 0, 0, "dB", Kind::Float, "") \
+    X(tbDrive,   "tb_drive",    "Tube Drive", 0, 1, 0.3, 0, "", Kind::Float, "") \
+    X(tbBias,    "tb_bias",     "Tube Bias", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    X(tbHarm,    "tb_harm",     "Tube Harmonics", 0, 1, 0.4, 0, "", Kind::Float, "") \
+    X(tbAsym,    "tb_asym",     "Tube Asymmetry", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    X(tbSag,     "tb_sag",      "Tube Sag", 0, 1, 0.3, 0, "", Kind::Float, "") \
+    X(tbOut,     "tb_out",      "Tube Output", -24, 24, 0, 0, "dB", Kind::Float, "") \
+    X(tbMix,     "tb_mix",      "Tube Mix", 0, 1, 1, 0, "", Kind::Float, "") \
+    X(dsOn,      "ds_on",       "Distortion On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(dsMode,    "ds_mode",     "Distortion Mode", 0, 7, 0, 0, "", Kind::Choice, "Soft Clip|Hard Clip|Tube|Diode|Transistor|Wavefold|Foldback|Experimental") \
+    X(dsDrive,   "ds_drive",    "Distortion Drive", 0, 1, 0.3, 0, "", Kind::Float, "") \
+    X(dsTone,    "ds_tone",     "Distortion Tone", 0, 1, 0.8, 0, "", Kind::Float, "") \
+    X(dsSpread,  "ds_spread",   "Distortion Spread", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(dsOut,     "ds_out",      "Distortion Output", -24, 24, 0, 0, "dB", Kind::Float, "") \
+    X(dsMix,     "ds_mix",      "Distortion Mix", 0, 1, 1, 0, "", Kind::Float, "") \
+    X(mfOn,      "mf_on",       "Master Filter On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(mfMode,    "mf_mode",     "Master Filter Mode", 0, 3, 0, 0, "", Kind::Choice, "Low Pass|High Pass|Band Pass|Notch") \
+    X(mfSides,   "mf_sides",    "Master Filter Sides", 0, 3, 0, 0, "", Kind::Choice, "Stereo|Left only|Right only|Opposite") \
+    X(mfCut,     "mf_cutoff",   "Master Filter Cutoff", 20, 20000, 8000, 640, "Hz", Kind::Float, "") \
+    X(mfRes,     "mf_reso",     "Master Filter Resonance", 0, 1, 0.1, 0, "", Kind::Float, "") \
+    X(mfDrive,   "mf_drive",    "Master Filter Drive", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(mfSpread,  "mf_spread",   "Master Filter Spread", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(mfMod,     "mf_mod",      "Master Filter Modulation", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(gRoute,    "g_route",     "Master Routing", 0, 3, 0, 0, "", Kind::Choice, "Serial|Parallel|Hybrid|Cross-Voice") \
+    X(gCross,    "g_cross",     "Cross-Voice Amount", 0, 1, 0.4, 0, "", Kind::Float, "") \
+    X(gDual,     "g_dual",      "Dual Mono", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(fbOn,      "fb_on",       "Feedback On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(fbCut,     "fb_cutoff",   "Feedback Filter", 100, 18000, 6000, 1500, "Hz", Kind::Float, "") \
+    X(fbDamp,    "fb_damping",  "Feedback Damping", 0, 1, 0.3, 0, "", Kind::Float, "") \
+    X(fbTime,    "fb_time",     "Feedback Delay", 0, 100, 0, 0, "ms", Kind::Float, "") \
+    X(fbProtect, "fb_protect",  "Feedback Protection", 0, 1, 0.5, 0, "", Kind::Float, "") \
+    QE_FB_ROW(X, fOsc, "fb1", "FB Oscillators") \
+    QE_FB_ROW(X, fFil, "fb2", "FB Filters") \
+    QE_FB_ROW(X, fVfx, "fb3", "FB Voice FX") \
+    QE_FB_ROW(X, fAll, "fb4", "FB All voices") \
+    QE_FB_ROW(X, fMas, "fb5", "FB Master") \
+    QE_FB_ROW(X, fDel, "fb6", "FB Delays") \
+    QE_FB_ROW(X, fGra, "fb7", "FB Granular") \
+    QE_MFX(X, xHall, "mx_hall", "Hall", "Size", "Decay", "Tone", "Pre-delay", "Motion", 0.6, 0.5, 0.6, 0.08, 0.4) \
+    QE_MFX(X, xShimmer, "mx_shim", "Shimmer", "Size", "Decay", "Amount", "Interval", "Tone", 0.7, 0.6, 0.5, 0.6667, 0.6) \
+    QE_MFX(X, xDark, "mx_dark", "Dark Reverb", "Size", "Decay", "Darkness", "Motion", "Low Boost", 0.85, 0.65, 0.6, 0.5, 0.4) \
+    QE_MFX(X, xMultitap, "mx_mtap", "Multitap", "Time", "Feedback", "Taps", "Spread", "Tone", 0.5, 0.4, 0.5, 0.8, 0.8) \
+    QE_MFX(X, xTape, "mx_tape", "Tape Echo", "Time", "Feedback", "Wow", "Drive", "Tone", 0.65, 0.5, 0.35, 0.4, 0.5) \
+    QE_MFX(X, xSpecDelay, "mx_sdel", "Spectral Delay", "Time", "Feedback", "Tilt", "Scatter", "Tone", 0.5, 0.5, 0.7, 0.4, 0.8) \
+    QE_MFX(X, xGrain, "mx_gran", "Granular", "Size", "Density", "Pitch", "Scatter", "Feedback", 0.6, 0.6, 0.5, 0.5, 0.3) \
+    QE_MFX(X, xShift, "mx_fshift", "Freq Shifter", "Shift", "Fine", "Feedback", "Stereo", "Delay", 0.502, 0.5, 0.3, 0.5, 0.5) \
+    QE_MFX(X, xChor, "mx_chor", "Master Chorus", "Rate", "Depth", "Voices", "Width", "Tone", 0.5, 0.5, 0.5, 1, 0.8) \
+    QE_MFX(X, xFreeze, "mx_freeze", "Master Freeze", "Freeze", "Blur", "Tone", "Fade", "Pitch", 0, 0.3, 1, 0.4, 0.5) \
+    QE_MFX(X, xGlit, "mx_glitch", "Master Glitch", "Rate", "Chance", "Crush", "Reverse", "Pitch", 0.5, 0.4, 0.2, 0.3, 0.2) \
+    QE_MFX(X, xNet, "mx_net", "Feedback Net", "Feedback", "Size", "Chaos", "Tone", "Drive", 0.6, 0.5, 0.3, 0.5, 0.4)
 // clang-format on
 
 #define QE_ENUM(e, ...) e,
@@ -243,6 +338,7 @@ inline constexpr std::array<ParamDef, GP::count> globalParams { { QE_GLOBAL_PARA
 #undef QE_DEF
 
 constexpr int kEnvParamCount = 11;  // consecutive entries per envelope
+constexpr int kFxParamCount = 11, kMasterFxParamCount = 11;
 constexpr int kLfoParamCount = 12;  // consecutive entries per LFO
 
 // Plain snapshot of all values, owned by the audio thread.

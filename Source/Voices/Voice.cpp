@@ -152,7 +152,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
         begin (q.note, q.channel, q.velocity, true, false, q.glideFrom);
         if (q.released) noteOff();
     }
-    if (! active) { outL.fill (0); outR.fill (0); return; }
+    if (! active) { outL.fill (0); outR.fill (0); oscOut.fill (0); return; }
 
     const bool first = snap;
     updateControl (p, user, sh, vm, n);
@@ -263,6 +263,8 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
         const double wtMid = in.wtPos, pwMid = in.pw, morphMid = in.morph, harmMid = in.harm, gA0 = gA, gB0 = gB, gC0 = gC;
         double wtBase = wtMid, pwBase = pwMid, morphBase = morphMid, pmA = 0, pmB = 0, rateA = 1, rateB = 1;
         std::array<double, AudioTarget::count> slowSum {};
+        const double fbPm = feedbackOsc ? feedbackOsc[i] * 0.8 : 0.0;
+        double preFilter = 0;
 
         for (int k = 0; k < os; ++k)
         {
@@ -290,10 +292,10 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
             // B first: it is A's modulator and sync master.
             const double crossPm = bMode == OscillatorB::CrossMod ? amt2 * 0.6 * lastA : 0.0;
-            const double b = oscB.process (std::min (incB * rateB, 0.45), cur[VP::bPhase] + pmB + crossPm + mix.ab * mix.ab * 1.2 * lastA, cur[VP::bFeed], wtBase);
+            const double b = oscB.process (std::min (incB * rateB, 0.45), cur[VP::bPhase] + pmB + fbPm + crossPm + mix.ab * mix.ab * 1.2 * lastA, cur[VP::bFeed], wtBase);
 
             in.inc = std::min (incA * rateA, 0.45);
-            in.pm = cur[VP::aPhase] + pmA + mix.ca * mix.ca * 1.2 * lastC;
+            in.pm = cur[VP::aPhase] + pmA + fbPm + mix.ca * mix.ca * 1.2 * lastC;
             in.syncNow = oscB.wrapped; in.syncFrac = oscB.wrapFrac;
             double ring = 0;
             switch (bMode)
@@ -318,7 +320,8 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
             double c1 = 0, c2 = 0;
             if (gC > 0 || mix.ca > 0 || vm.needOscC)
             {
-                const double m = cMod ? mix.bc * mix.bc * 1.2 * b + mix.ac * mix.ac * 1.2 * lastA : 0.0;
+                double m = cMod ? mix.bc * mix.bc * 1.2 * b + mix.ac * mix.ac * 1.2 * lastA : 0.0;
+                if (feedbackOsc) m += fbPm;
                 oscC.process (m, rng, c1, c2);
                 lastC = softSat (0.5 * (c1 + c2));
             }
@@ -326,6 +329,8 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
             double l = a * gA * aL + b * gB * bL + c1 * gC * cLg;
             double r = a * gA * aR + b * gB * bR + c2 * gC * cRg;
+            preFilter += l + r;
+            if (feedbackFilter[0]) { l += feedbackFilter[0][i]; r += feedbackFilter[1][i]; }
             filter.process (l, r);
             bufL[k] = l; bufR[k] = r;
             last = { lastA, b, lastC, softSat (0.5 * (l + r)) * ampGain };
@@ -333,6 +338,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
                 for (size_t t = 0; t < 4; ++t) taps[t][(size_t) ((osPos + i * os + k) & tapMask)] = last[t];
         }
         oscC.recordLive (lastA);
+        oscOut[(size_t) i] = 0.5 * preFilter * invOs;
         if (audioMod)
         {
             slowMod = slowSum;
@@ -350,7 +356,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
     tapsDirty |= vm.writeTaps;
     if (! std::isfinite (outL[(size_t) n - 1] + outR[(size_t) n - 1] + lastA + lastC))
     {
-        kill(); outL.fill (0); outR.fill (0);   // last line of defence; the tests check that it is never reached
+        kill(); outL.fill (0); outR.fill (0); oscOut.fill (0);   // last line of defence; the tests check that it is never reached
         return;
     }
     if (pending.active && stealGain <= 0)

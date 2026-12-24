@@ -5,7 +5,7 @@
 
 using namespace qe;
 
-static constexpr int kStateVersion = 3;   // 2: modulation connections, drawn LFO shapes. 3: sequences
+static constexpr int kStateVersion = 4;   // 2: modulation connections, drawn LFO shapes. 3: sequences. 4: effect order
 
 static std::unique_ptr<juce::RangedAudioParameter> makeParameter (const ParamDef& d, const juce::String& id, const juce::String& name)
 {
@@ -45,7 +45,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout QexProcessor::createLayout()
 }
 
 QexProcessor::QexProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor ([]
+      {
+          auto b = BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true);
+          for (int v = 1; v <= kNumVoices; ++v) b = b.withOutput ("Voice " + juce::String (v), juce::AudioChannelSet::stereo(), false);
+          return b;
+      }()),
       apvts (*this, nullptr, "QEX", createLayout())
 {
     for (int v = 0; v < kNumVoices; ++v)
@@ -69,13 +74,17 @@ QexProcessor::~QexProcessor() { stopTimer(); latencyUpdate.cancelPendingUpdate()
 bool QexProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
     const auto out = l.getMainOutputChannelSet();
-    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+    if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono()) return false;
+    for (int i = 1; i < l.outputBuses.size(); ++i)   // voice outputs: off, or stereo
+        if (! l.outputBuses[i].isDisabled() && l.outputBuses[i] != juce::AudioChannelSet::stereo()) return false;
+    return true;
 }
 
 void QexProcessor::prepareToPlay (double sampleRate, int maxBlock)
 {
     scratchL.assign ((size_t) juce::jmax (32, maxBlock), 0.0);
     scratchR.assign (scratchL.size(), 0.0);
+    for (auto& v : voiceScratch) v.assign (scratchL.size(), 0.0);
     for (size_t v = 0; v < kNumVoices; ++v)
         for (size_t i = 0; i < VP::count; ++i) engine.params.voice[v][i] = voiceRaw[v][i]->load();
     for (size_t i = 0; i < GP::count; ++i) engine.params.global[i] = globalRaw[i]->load();
@@ -129,7 +138,17 @@ void QexProcessor::render (juce::AudioBuffer<T>& buffer, juce::MidiBuffer& midi)
             else if (m.isAftertouch())        events.push_back ({ Event::PolyPressure, off, ch, m.getNoteNumber(), m.getAfterTouchValue() / 127.0 });
             else if (m.isController())        events.push_back ({ Event::Controller, off, ch, m.getControllerNumber(), m.getControllerValue() / 127.0 });
         }
-        engine.process (scratchL.data(), scratchR.data(), n, events.data(), (int) events.size());
+        double* own[2 * kNumVoices] {}; bool anyOwn = false;
+        for (int v = 0; v < juce::jmin (kNumVoices, getBusCount (false) - 1); ++v)
+            if (const auto* b = getBus (false, v + 1); b != nullptr && b->isEnabled()) { own[2 * v] = voiceScratch[(size_t) (2 * v)].data(); own[2 * v + 1] = voiceScratch[(size_t) (2 * v + 1)].data(); anyOwn = true; }
+        engine.process (scratchL.data(), scratchR.data(), n, events.data(), (int) events.size(), anyOwn ? own : nullptr);
+        if (anyOwn)
+            for (int v = 0; v < kNumVoices; ++v)
+                if (own[2 * v] != nullptr)
+                {
+                    auto out = getBusBuffer (buffer, false, v + 1);
+                    for (int c = 0; c < juce::jmin (2, out.getNumChannels()); ++c) { auto* d = out.getWritePointer (c, start); const auto* src = own[2 * v + c]; for (int i = 0; i < n; ++i) d[i] = (T) src[i]; }
+                }
         for (int i = 0; i < engine.midiOutCount(); ++i)
         {
             const auto& e = engine.midiOut()[i];
@@ -138,14 +157,15 @@ void QexProcessor::render (juce::AudioBuffer<T>& buffer, juce::MidiBuffer& midi)
             midiOutput.addEvent (m, start + e.offset);
         }
 
-        if (buffer.getNumChannels() == 1)
-            for (int i = 0; i < n; ++i) buffer.setSample (0, start + i, (T) (0.5 * (scratchL[(size_t) i] + scratchR[(size_t) i])));
+        auto mainOut = getBusBuffer (buffer, false, 0);
+        if (mainOut.getNumChannels() == 1)
+            for (int i = 0; i < n; ++i) mainOut.setSample (0, start + i, (T) (0.5 * (scratchL[(size_t) i] + scratchR[(size_t) i])));
         else
-            for (int c = 0; c < buffer.getNumChannels(); ++c)
+            for (int c = 0; c < juce::jmin (2, mainOut.getNumChannels()); ++c)
             {
-                auto* d = buffer.getWritePointer (c, start);
+                auto* d = mainOut.getWritePointer (c, start);
                 const auto& s = c == 0 ? scratchL : scratchR;
-                for (int i = 0; i < n; ++i) d[i] = c < 2 ? (T) s[(size_t) i] : T (0);
+                for (int i = 0; i < n; ++i) d[i] = (T) s[(size_t) i];
             }
 
         int p = scopePos.load (std::memory_order_relaxed);
@@ -182,6 +202,8 @@ void QexProcessor::loadStarterPatch (int index)
     commitModulation();
     sequences = bank[(size_t) index].sequences ? bank[(size_t) index].sequences() : SequencePatch();
     commitSequences();
+    effectOrder = defaultOrder();
+    commitEffectOrder();
     patchName = bank[(size_t) index].name;
 }
 
@@ -196,6 +218,12 @@ void QexProcessor::commitSequences (bool tellHost)
 {
     ++seqVersion;
     engine.setSequences (sequences);
+    if (tellHost) updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void QexProcessor::commitEffectOrder (bool tellHost)
+{
+    engine.setEffectOrder (effectOrder);
     if (tellHost) updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
@@ -303,7 +331,7 @@ void QexProcessor::copyVoiceToAll (int voice)
 {
     for (int v = 0; v < kNumVoices; ++v)
         if (v != voice)
-            for (int i = 0; i < VP::sqOn; ++i) voiceParam (v, i)->setValueNotifyingHost (voiceParam (voice, i)->getValue());   // the sound, not the sequence
+            for (int i = 0; i < VP::count; ++i) if (i < VP::sqOn || i > VP::vArp) voiceParam (v, i)->setValueNotifyingHost (voiceParam (voice, i)->getValue());   // the sound, not the sequence
 }
 
 void QexProcessor::setUserFrames (std::vector<float> samples, int frameSize)
@@ -342,6 +370,7 @@ juce::ValueTree QexProcessor::createState()
     auto state = apvts.copyState();
     state.setProperty ("version", kStateVersion, nullptr);
     state.setProperty ("patchName", patchName, nullptr);
+    { juce::StringArray o; for (int k : effectOrder) o.add (juce::String (k)); state.setProperty ("effectOrder", o.joinIntoString (" "), nullptr); }
     state.removeProperty ("userTable", nullptr);
     while (state.getChildWithName ("MODULATION").isValid()) state.removeChild (state.getChildWithName ("MODULATION"), nullptr);
     state.appendChild (modsToTree(), nullptr);
@@ -365,6 +394,12 @@ void QexProcessor::applyState (const juce::ValueTree& state)
     modsFromTree (state.getChildWithName ("MODULATION"));
     sequencesFromTree (state.getChildWithName ("SEQUENCES"));
     patchName = state.getProperty ("patchName", "Init").toString();
+    effectOrder = defaultOrder();
+    {
+        const auto o = juce::StringArray::fromTokens (state["effectOrder"].toString(), " ", ""); EffectOrder e {};
+        if (o.size() == (int) e.size()) { for (size_t i = 0; i < e.size(); ++i) e[i] = o[(int) i].getIntValue(); if (isValidOrder (e)) effectOrder = e; }
+    }
+    commitEffectOrder (false);
     juce::MemoryBlock raw;
     if (state.hasProperty ("userTable") && raw.fromBase64Encoding (state["userTable"].toString()) && raw.getSize() >= 64 && raw.getSize() <= 64 * 2048 * sizeof (float))
     {

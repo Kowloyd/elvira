@@ -92,7 +92,7 @@ public:
         juce::String t = text;
         if (showValue)
         {
-            t = param()->getCurrentValueAsText();
+            t = format ? format (param()->getValue()) : param()->getCurrentValueAsText();
             const juce::String unit (def().unit);
             if (unit.isNotEmpty() && t.length() + unit.length() < 9) t << " " << unit;
         }
@@ -109,6 +109,9 @@ public:
     }
     // Normalised value after modulation, or -1 when nothing is connected.
     void setLive (float v) { if (std::abs (v - live) > 0.002f) { live = v; repaint(); } }
+    // Effect controls change their name and unit with the selected effect.
+    std::function<juce::String (float)> format;
+    void setLabel (const juce::String& s) { if (text != s) { text = s; repaint(); } }
     int destination() const { return global ? (int) qe::ModDst::Global + index : index; }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -147,10 +150,11 @@ public:
         int id = 1;
         for (auto& s : qe::splitChoices (def().choices)) box.addItem (s, id++);
         box.setTitle (def().name);
-        box.onChange = [this] { sendComplete ((float) box.getSelectedItemIndex()); };
+        box.onChange = [this] { sendComplete ((float) box.getSelectedItemIndex()); if (onUserChange) onUserChange (box.getSelectedItemIndex()); };
         addAndMakeVisible (box);
         rebind();
     }
+    std::function<void (int)> onUserChange;   // chosen by hand, not by automation or a patch
     void resized() override { box.setBounds (getLocalBounds()); }
 private:
     void show (float v) override { box.setSelectedItemIndex (juce::roundToInt (v), juce::dontSendNotification); }

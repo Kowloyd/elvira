@@ -24,6 +24,11 @@ void SynthEngine::prepare (double sampleRate)
     os = 0;
     updateQuality();
     clock.prepare (fs);
+    if (! voiceFx) { voiceFx = std::make_unique<std::array<VoiceFxState, kNumVoices>>(); rackSettings = std::make_unique<MasterRack::Settings>(); }
+    for (int v = 0; v < kNumVoices; ++v) for (int k = 0; k < 2; ++k) (*voiceFx)[(size_t) v].slot[k].prepare (fs, v * 2 + k);
+    for (auto& a : analog) a.prepare (fs);
+    rack.prepare (fs);
+    feedback.prepare (fs);
     matrix.prepare (fs);
     for (size_t v = 0; v < kNumVoices; ++v)
     {
@@ -40,6 +45,10 @@ void SynthEngine::reset()
     allocator.reset(); midi.reset();
     dcX[0] = dcX[1] = dcY[0] = dcY[1] = 0;
     clock.reset(); matrix.reset();
+    if (voiceFx) for (auto& f : *voiceFx) { for (auto& s : f.slot) s.reset(); f.quiet = 1e9; f.running = false; f.l.fill (0); f.r.fill (0); }
+    for (auto& a : analog) a.reset();
+    if (voiceFx) { rack.clear(); feedback.clear(); }
+    for (auto& t : crossTap) for (auto& c : t) c.fill (0);
     for (auto& s : sources) s.fill (0);
     for (auto& l : lfos) for (auto& x : l) x.reset();
     for (auto& l : globalLfos) l.reset();
@@ -448,12 +457,113 @@ bool SynthEngine::popRecorded (Recorded& r) noexcept
     return true;
 }
 
-void SynthEngine::process (double* left, double* right, int numSamples, const Event* events, int numEvents)
+//==============================================================================
+FxTime SynthEngine::fxTime (bool sync, int division) const noexcept
+{
+    FxTime t; t.fs = fs; t.sync = sync; t.divisionBeats = GlobalClock::divisionBeats (division); t.divisionSeconds = t.divisionBeats * 60.0 / clock.bpm(); t.beats = blockBeat;
+    return t;
+}
+
+static double gainOf (double db) noexcept { return db == 0.0 ? 1.0 : std::pow (10.0, db / 20.0); }
+
+// Runs the two effect slots of a voice. They keep sounding after the voice has ended.
+void SynthEngine::runVoiceEffects (int v, int n)
+{
+    auto& f = (*voiceFx)[(size_t) v]; auto& vc = voices[(size_t) v]; const auto& p = eff[(size_t) v]; const auto& raw = params.voice[(size_t) v];
+    FxSettings s[2];
+    for (int k = 0; k < 2; ++k) s[k].type = (int) raw[(size_t) (k ? VP::x2Type : VP::x1Type)];
+    double fbL[Voice::kMaxBlock], fbR[Voice::kMaxBlock]; const bool fb = feedback.read (FeedbackMatrix::ToVoiceFx, v, fbL, fbR);
+    const bool cross = (int) params.global[GP::gRoute] == RoutingMode::CrossVoice;
+
+    if (vc.isActive()) { f.running = true; f.quiet = 0; }
+    const bool plain = f.slot[0].isIdle (s[0]) && f.slot[1].isIdle (s[1]) && ! fb && ! cross;
+    if (plain) { f.running = vc.isActive(); return; }   // the voice's own buffer is used directly
+    if (! f.running && ! fb && ! cross) return;
+
+    double inL[Voice::kMaxBlock], inR[Voice::kMaxBlock], peak = 0;
+    for (int i = 0; i < n; ++i) { inL[i] = vc.isActive() || f.running ? vc.outL[(size_t) i] : 0; inR[i] = vc.isActive() || f.running ? vc.outR[(size_t) i] : 0; if (fb) { inL[i] += fbL[i]; inR[i] += fbR[i]; } }
+    if (cross)
+    {
+        // Each voice also receives the processed sound of the voice before it.
+        const auto& from = crossTap[(size_t) ((v + kNumVoices - 1) % kNumVoices)]; const double a = effGlobal[GP::gCross] * 0.9;
+        for (int i = 0; i < n; ++i) { const size_t k = (size_t) ((crossPos + i - Voice::kMaxBlock) & 127); inL[i] += a * softSat (from[0][k]); inR[i] += a * softSat (from[1][k]); }
+    }
+    for (int k = 0; k < 2; ++k)
+    {
+        if (f.slot[k].isIdle (s[k])) continue;
+        const size_t b = (size_t) (k ? VP::x2Type : VP::x1Type);
+        for (size_t i = 0; i < 4; ++i) s[k].p[i] = p[b + 1 + i];
+        s[k].mix = p[b + 5]; s[k].in = gainOf (p[b + 6]); s[k].out = gainOf (p[b + 7]); s[k].bypass = raw[b + 8] > 0.5; s[k].time = fxTime (raw[b + 9] > 0.5, (int) raw[b + 10]);
+    }
+    if (raw[VP::xRoute] > 0.5 && ! f.slot[0].isIdle (s[0]) && ! f.slot[1].isIdle (s[1]))
+    {
+        double l2[Voice::kMaxBlock], r2[Voice::kMaxBlock]; std::copy (inL, inL + n, l2); std::copy (inR, inR + n, r2);
+        f.slot[0].process (s[0], inL, inR, n); f.slot[1].process (s[1], l2, r2, n);
+        for (int i = 0; i < n; ++i) { inL[i] = 0.5 * (inL[i] + l2[i]); inR[i] = 0.5 * (inR[i] + r2[i]); }
+    }
+    else for (int k = 0; k < 2; ++k) f.slot[k].process (s[k], inL, inR, n);
+
+    for (int i = 0; i < n; ++i)
+    {
+        if (! std::isfinite (inL[i] + inR[i])) { for (auto& e : f.slot) e.reset(); std::fill (inL, inL + n, 0.0); std::fill (inR, inR + n, 0.0); break; }
+        inL[i] = clamp (inL[i], -16.0, 16.0); inR[i] = clamp (inR[i], -16.0, 16.0); peak = std::max ({ peak, std::abs (inL[i]), std::abs (inR[i]) });
+    }
+    f.quiet = peak > 1e-5 || vc.isActive() || fb || cross ? 0 : f.quiet + n;
+    f.running = f.quiet < 4.6 * fs;   // longer than the longest pause between two echoes
+    std::copy (inL, inL + n, f.l.begin()); std::copy (inR, inR + n, f.r.begin());
+    if (cross) for (int i = 0; i < n; ++i) { const size_t k = (size_t) ((crossPos + i) & 127); crossTap[(size_t) v][0][k] = inL[i]; crossTap[(size_t) v][1][k] = inR[i]; }
+}
+
+AnalogChain::Settings SynthEngine::analogSettings() const
+{
+    const auto& p = effGlobal; const auto& raw = params.global; AnalogChain::Settings s;
+    s.tubeOn = raw[GP::tbOn] > 0.5; s.distOn = raw[GP::dsOn] > 0.5; s.filterOn = raw[GP::mfOn] > 0.5;
+    s.tubeType = (int) raw[GP::tbType]; s.distMode = (int) raw[GP::dsMode]; s.filterMode = (int) raw[GP::mfMode]; s.filterSides = (int) raw[GP::mfSides];
+    s.tubeIn = gainOf (p[GP::tbIn]); s.tubeDrive = p[GP::tbDrive]; s.tubeBias = p[GP::tbBias]; s.tubeHarm = p[GP::tbHarm]; s.tubeAsym = p[GP::tbAsym]; s.tubeSag = p[GP::tbSag]; s.tubeOut = gainOf (p[GP::tbOut]); s.tubeMix = p[GP::tbMix];
+    s.distDrive = p[GP::dsDrive]; s.distTone = p[GP::dsTone]; s.distSpread = p[GP::dsSpread]; s.distOut = gainOf (p[GP::dsOut]); s.distMix = p[GP::dsMix];
+    s.cutoff = p[GP::mfCut]; s.reso = p[GP::mfRes]; s.filterDrive = p[GP::mfDrive]; s.spread = p[GP::mfSpread]; s.modulation = p[GP::mfMod] * 4.0 * sources[0][ModSrc::GLfo1];
+    return s;
+}
+
+// Buses in, main output out. With nothing switched on this only adds the buses.
+void SynthEngine::runMaster (double* l, double* r, int n)
+{
+    auto L = [this] (int b) { return bus[(size_t) (2 * b)].data(); }; auto R = [this] (int b) { return bus[(size_t) (2 * b + 1)].data(); };
+    const auto s = analogSettings();
+    analog[0].process (s, L (VoiceChain::Full), R (VoiceChain::Full), n);
+    analog[1].process (s, L (VoiceChain::AnalogOnly), R (VoiceChain::AnalogOnly), n);
+
+    double x[2][Voice::kMaxBlock], fb[2][Voice::kMaxBlock], fbD[2][Voice::kMaxBlock], fbG[2][Voice::kMaxBlock], outD[2][Voice::kMaxBlock], outG[2][Voice::kMaxBlock];
+    for (int i = 0; i < n; ++i) { x[0][i] = L (0)[i] + L (1)[i]; x[1][i] = R (0)[i] + R (1)[i]; }
+    if (feedback.read (FeedbackMatrix::ToMaster, 0, fb[0], fb[1])) for (int i = 0; i < n; ++i) { x[0][i] += fb[0][i]; x[1][i] += fb[1][i]; }
+    const double* extraD[2] = { fbD[0], fbD[1] }; const double* extraG[2] = { fbG[0], fbG[1] }; double* dOut[2] = { outD[0], outD[1] }; double* gOut[2] = { outG[0], outG[1] };
+    const bool hasD = feedback.read (FeedbackMatrix::ToDelays, 0, fbD[0], fbD[1]), hasG = feedback.read (FeedbackMatrix::ToGrains, 0, fbG[0], fbG[1]);
+
+    auto& rs = *rackSettings; rs.mode = (int) params.global[GP::gRoute];
+    for (int k = 0; k < MFx::count; ++k)
+    {
+        const size_t b = (size_t) (GP::xHallOn + k * kMasterFxParamCount); auto& m = rs.m[(size_t) k];
+        m.on = params.global[b] > 0.5; if (! m.on) continue;
+        for (size_t i = 0; i < 5; ++i) m.p[i] = effGlobal[b + 1 + i];
+        m.mix = effGlobal[b + 6]; m.in = gainOf (effGlobal[b + 7]); m.out = gainOf (effGlobal[b + 8]); m.time = fxTime (params.global[b + 9] > 0.5, (int) params.global[b + 10]);
+    }
+    rack.process (rs, x[0], x[1], n, hasD ? extraD : nullptr, hasG ? extraG : nullptr, dOut, gOut);
+    for (int i = 0; i < n; ++i)
+    {
+        if (! std::isfinite (x[0][i] + x[1][i])) { rack.clear(); feedback.clear(); for (auto& a : analog) a.reset(); for (auto& c : x) std::fill (c, c + n, 0.0); break; }
+        x[0][i] = clamp (x[0][i], -32.0, 32.0); x[1][i] = clamp (x[1][i], -32.0, 32.0);
+    }
+    feedback.capture (FeedbackMatrix::Master, 0, x[0], x[1]); feedback.capture (FeedbackMatrix::Delays, 0, outD[0], outD[1]); feedback.capture (FeedbackMatrix::Grains, 0, outG[0], outG[1]);
+    for (int i = 0; i < n; ++i) { l[i] = x[0][i] + L (2)[i] + L (3)[i]; r[i] = x[1][i] + R (2)[i] + R (3)[i]; }
+}
+
+void SynthEngine::process (double* left, double* right, int numSamples, const Event* events, int numEvents, double* const* voiceOuts)
 {
     const ScopedFlushDenormals noDenormals;
     updateQuality();
     if (const auto* m = modInbox.read()) { matrix.compile (*m); drawn = m->drawn; }
     if (const auto* q = seqInbox.read()) sequences = *q;
+    if (const auto* o = orderInbox.read()) rack.setOrder (*o);
     numOut = 0;
     clock.beginBlock ((int) params.global[GP::gClock], params.global[GP::gBpm]);
 
@@ -496,6 +606,7 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
 
         std::fill (left + pos, left + pos + n, 0.0);
         std::fill (right + pos, right + pos + n, 0.0);
+        blockBeat = clock.beats();
         clock.setInternalTempo (effGlobal[GP::gBpm]);
         for (int v = 0; v < kNumVoices; ++v) freePos[(size_t) v] += eff[(size_t) v][VP::sqRate] * n / fs;
         arpFree += effGlobal[GP::arRate] * n / fs;
@@ -525,16 +636,64 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
         matrix.processGlobal (params.global, effGlobal, sources, leadVoice, n);
         const double target = std::pow (10.0, effGlobal[GP::gVolume] / 20.0) * 0.32;
 
+        feedbackSettings.on = params.global[GP::fbOn] > 0.5;
+        if (feedbackSettings.on)
+        {
+            for (int s = 0; s < FeedbackMatrix::numSources; ++s) for (int d = 0; d < FeedbackMatrix::numDests; ++d) feedbackSettings.amount[s][d] = effGlobal[(size_t) (GP::fOscOsc + s * FeedbackMatrix::numDests + d)];
+            feedbackSettings.cutoff = effGlobal[GP::fbCut]; feedbackSettings.damping = effGlobal[GP::fbDamp]; feedbackSettings.delayMs = effGlobal[GP::fbTime]; feedbackSettings.protection = effGlobal[GP::fbProtect];
+        }
+        feedback.begin (feedbackSettings, n);
+        for (auto& b : bus) std::fill (b.begin(), b.begin() + n, 0.0);
+        if (voiceOuts) for (int c = 0; c < 2 * kNumVoices; ++c) if (voiceOuts[c]) std::fill (voiceOuts[c] + pos, voiceOuts[c] + pos + n, 0.0);
+
         for (size_t v = 0; v < kNumVoices; ++v)
         {
             auto& vc = voices[v];
             matrix.processVoice ((int) v, params.voice[v], eff[v], sources, voiceMod[v], n);
-            if (! vc.isActive()) { meters[v].store (0, std::memory_order_relaxed); continue; }
-            setUnisonFor ((int) v);
-            vc.process (eff[v], effGlobal, midi.forChannel (vc.getChannel(), params.global), voiceMod[v], voices.data(), osPos, user, shared.get(), n);
-            for (int i = 0; i < n; ++i) { left[pos + i] += vc.outL[(size_t) i]; right[pos + i] += vc.outR[(size_t) i]; }
-            meters[v].store (vc.getLevel(), std::memory_order_relaxed);
+            const bool sounding = vc.isActive();
+            if (! sounding) { meters[v].store (0, std::memory_order_relaxed); vc.outL.fill (0); vc.outR.fill (0); vc.oscOut.fill (0); }
+            else
+            {
+                double fo[2][Voice::kMaxBlock], ff[2][Voice::kMaxBlock];
+                vc.feedbackOsc = feedback.read (FeedbackMatrix::ToOsc, (int) v, fo[0], fo[1]) ? fo[0] : nullptr;
+                const bool toFilter = feedback.read (FeedbackMatrix::ToFilter, (int) v, ff[0], ff[1]);
+                vc.feedbackFilter[0] = toFilter ? ff[0] : nullptr; vc.feedbackFilter[1] = toFilter ? ff[1] : nullptr;
+                setUnisonFor ((int) v);
+                vc.process (eff[v], effGlobal, midi.forChannel (vc.getChannel(), params.global), voiceMod[v], voices.data(), osPos, user, shared.get(), n);
+                vc.feedbackOsc = vc.feedbackFilter[0] = vc.feedbackFilter[1] = nullptr;
+                meters[v].store (vc.getLevel(), std::memory_order_relaxed);
+            }
+            runVoiceEffects ((int) v, n);
+            auto& f = (*voiceFx)[v];
+            const bool direct = f.slot[0].current() == Fx::Off && f.slot[1].current() == Fx::Off && ! feedback.needs (FeedbackMatrix::ToVoiceFx) && (int) params.global[GP::gRoute] != RoutingMode::CrossVoice;
+            if (direct && ! sounding) { feedback.capture (FeedbackMatrix::Osc, (int) v, vc.oscOut.data(), vc.oscOut.data()); feedback.capture (FeedbackMatrix::Filter, (int) v, vc.outL.data(), vc.outR.data()); feedback.capture (FeedbackMatrix::VoiceFx, (int) v, vc.outL.data(), vc.outR.data()); continue; }
+            if (! direct && ! f.running) { f.l.fill (0); f.r.fill (0); }
+            const double* vl = direct ? vc.outL.data() : f.l.data(); const double* vr = direct ? vc.outR.data() : f.r.data();
+            feedback.capture (FeedbackMatrix::Osc, (int) v, vc.oscOut.data(), vc.oscOut.data());
+            feedback.capture (FeedbackMatrix::Filter, (int) v, vc.outL.data(), vc.outR.data());
+            feedback.capture (FeedbackMatrix::VoiceFx, (int) v, vl, vr);
+
+            int chain = (int) params.voice[v][VP::vChain];
+            double* own[2] = { voiceOuts ? voiceOuts[2 * v] : nullptr, voiceOuts ? voiceOuts[2 * v + 1] : nullptr };
+            if (chain == VoiceChain::OwnOutput && own[0] == nullptr) chain = VoiceChain::Direct;
+            if (chain == VoiceChain::OwnOutput)
+            {
+                for (int i = 0; i < n; ++i) { own[0][pos + i] = clamp (vl[i] * volume, -1.0, 1.0); if (own[1]) own[1][pos + i] = clamp (vr[i] * volume, -1.0, 1.0); }
+                continue;
+            }
+            double* bl = bus[(size_t) (2 * chain)].data(); double* br = bus[(size_t) (2 * chain + 1)].data();
+            if (params.global[GP::gDual] > 0.5) { double* side = (v & 1) ? br : bl; for (int i = 0; i < n; ++i) side[i] += 0.70710678 * (vl[i] + vr[i]); }   // odd voices left, even voices right
+            else for (int i = 0; i < n; ++i) { bl[i] += vl[i]; br[i] += vr[i]; }
         }
+        if (feedback.isActive())
+        {
+            double al[Voice::kMaxBlock], ar[Voice::kMaxBlock];
+            for (int i = 0; i < n; ++i) { al[i] = ar[i] = 0; for (int b = 0; b < 4; ++b) { al[i] += bus[(size_t) (2 * b)][(size_t) i]; ar[i] += bus[(size_t) (2 * b + 1)][(size_t) i]; } }
+            feedback.capture (FeedbackMatrix::AllVoices, 0, al, ar);
+        }
+        crossPos = (crossPos + n) & 127;
+        runMaster (left + pos, right + pos, n);
+        feedback.end();
         osPos = (osPos + n * os) & 0xFFFFF;
         updateSources (n);
 

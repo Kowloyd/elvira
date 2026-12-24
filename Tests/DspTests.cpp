@@ -3,6 +3,7 @@
 #include "Core/SynthEngine.h"
 #include "Presets/StarterPatches.h"
 #include <chrono>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -913,6 +914,178 @@ static void testSequencerStress()
     CHECK (allocs == 0, "%ld allocations", allocs); std::printf ("  60 sessions, %ld note messages, %ld allocations while processing\n", notes, allocs);
 }
 
+//==============================================================================
+// Runs one effect unit on a signal made by f(i).
+static Audio throughFx (const FxSettings& s, double fs, double seconds, const std::function<double (int)>& f, int index = 0)
+{
+    auto u = std::make_unique<EffectUnit>(); u->prepare (fs, index); Audio a; const int n = (int) (seconds * fs); a.l.resize ((size_t) n); a.r.resize ((size_t) n);
+    for (int i = 0; i < n; ++i) a.l[(size_t) i] = a.r[(size_t) i] = f (i);
+    for (int p = 0; p < n; p += 32) u->process (s, a.l.data() + p, a.r.data() + p, std::min (32, n - p));
+    return a;
+}
+static FxSettings fxSet (int type, double fs, double mix = 1) { FxSettings s; s.type = type; s.mix = mix; s.time.fs = fs; for (size_t i = 0; i < 5; ++i) s.p[i] = voiceFx[type].ctl[i].def; return s; }
+static double unmap (const FxCtl& c, double v) { return c.log ? std::log (v / c.lo) / std::log (c.hi / c.lo) : (v - c.lo) / (c.hi - c.lo); }
+
+static void testVoiceEffects()
+{
+    Rng rng; rng.seed (8);
+    auto music = [] (double fs) { return [fs] (int i) { const double t = i / fs; return 0.3 * std::sin (kTwoPi * 220 * t) + 0.2 * std::sin (kTwoPi * 331 * t) * (std::fmod (t, 0.5) < 0.25) + 0.1 * std::sin (kTwoPi * 1730 * t); }; };
+    const auto choices = splitChoices (voiceParams[VP::x1Type].choices);
+    CHECK ((int) choices.size() == Fx::count, "type list"); for (int t = 0; t < Fx::count; ++t) CHECK (choices[(size_t) t] == voiceFx[t].name, "name %d", t);
+    for (int type = 1; type < Fx::count; ++type)
+    {
+        const auto dry = throughFx (fxSet (Fx::Off, 48000), 48000, 1.2, music (48000));
+        const auto zero = throughFx (fxSet (type, 48000, 0), 48000, 1.2, music (48000)); double d = 0; for (size_t i = 0; i < dry.l.size(); ++i) d = std::max (d, std::abs (zero.l[i] - dry.l[i]));
+        CHECK (d < 1e-12, "%s at mix 0 changes the signal by %.1e", voiceFx[type].name, d);
+        auto s = fxSet (type, 48000); if (type == Fx::SpecFreeze) s.p[0] = 1; if (type == Fx::Glitch || type == Fx::Stutter) s.p[1] = 1; if (type == Fx::StereoSpread) s.p[2] = 0.3;
+        const auto wet = throughFx (s, 48000, 1.2, music (48000)); double diff = 0; for (size_t i = 24000; i < dry.l.size(); ++i) diff += std::max (std::pow (wet.l[i] - dry.l[i], 2), std::pow (wet.r[i] - dry.r[i], 2));
+        const double g = dB (wet.rms (24000) / dry.rms (24000));
+        CHECK (wet.finite() && std::sqrt (diff / 33600) > 0.004 && g > -22 && g < 12, "%s: level %.1f dB, difference %.4f", voiceFx[type].name, g, std::sqrt (diff / 33600));
+        // Extreme and random settings at every rate
+        for (int k = 0; k < 8; ++k)
+        {
+            const double fs = kRates[(type + k) % 6]; auto x = fxSet (type, fs); for (double& p : x.p) p = k < 2 ? k : rng.uni() < 0.5 ? rng.uni() : std::round (rng.uni()); x.time.sync = k & 1; x.time.divisionSeconds = 0.01 + rng.uni() * 3; x.time.divisionBeats = x.time.divisionSeconds * 2;
+            const auto a = throughFx (x, fs, 1.0, [&] (int) { return rng.bi(); }, k * 2);
+            CHECK (a.finite() && a.peak() < 12, "%s extreme %d: peak %.1f", voiceFx[type].name, k, a.peak());
+        }
+    }
+    // Delay times are exact, free and synced.
+    for (int type : { Fx::DigitalDelay, Fx::PingPong }) for (bool sync : { false, true })
+    {
+        auto s = fxSet (type, 48000); s.p[0] = unmap (voiceFx[type].ctl[0], 250); s.p[1] = 0; s.p[2] = 1; s.p[3] = type == Fx::PingPong ? 1 : 0.5; s.time.sync = sync; s.time.divisionSeconds = 0.25;
+        const auto a = throughFx (s, 48000, 0.6, [] (int i) { return i == 4800 ? 1.0 : 0.0; }); size_t at = 0; for (size_t i = 0; i < a.l.size(); ++i) if (std::abs (a.l[i]) > std::abs (a.l[at])) at = i;
+        CHECK (std::abs ((double) at - 16800) <= 2, "%s repeats after %zu", voiceFx[type].name, at - 4800);
+    }
+    // Pitch and frequency
+    auto tone = [] (int i) { return 0.5 * std::sin (kTwoPi * 440 * i / 48000); };
+    for (int semis : { -12, -5, 7, 12 }) { auto s = fxSet (Fx::PitchShift, 48000); s.p[0] = unmap (voiceFx[Fx::PitchShift].ctl[0], semis); const double want = 440 * std::exp2 (semis / 12.0); const auto a = throughFx (s, 48000, 2, tone); double best = 0, f0 = 0; for (double f = want * 0.94; f < want * 1.06; f += 0.5) { const double l = toneLevel (a.l, 24000, 65536, f, 48000); if (l > best) { best = l; f0 = f; } } CHECK (std::abs (cents (f0, want)) < 6 && toneLevel (a.l, 24000, 65536, 440, 48000) < best * 0.3, "shift %d gives %.1f Hz", semis, f0); }
+    { auto s = fxSet (Fx::FreqShift, 48000); s.p[0] = unmap (voiceFx[Fx::FreqShift].ctl[0], 100); s.p[2] = 0; const auto a = throughFx (s, 48000, 1, tone); CHECK (std::abs (dB (toneLevel (a.l, 9600, 38400, 540, 48000) / 0.5)) < 0.3 && dB (toneLevel (a.l, 9600, 38400, 340, 48000)) < -45, "frequency shift"); }
+    { auto s = fxSet (Fx::RingMod, 48000); s.p[0] = unmap (voiceFx[Fx::RingMod].ctl[0], 100); s.p[3] = 0; const auto a = throughFx (s, 48000, 1, tone); CHECK (std::abs (dB (toneLevel (a.l, 9600, 38400, 540, 48000) / 0.25)) < 0.3 && dB (toneLevel (a.l, 9600, 38400, 440, 48000)) < -60, "ring modulator"); }
+    // Distortion: aliases of a 5 kHz tone stay low at 4x oversampling.
+    for (int type : { Fx::Tube, Fx::Fuzz, Fx::SoftClip, Fx::HardClip }) { auto s = fxSet (type, 48000); s.p[0] = 0.4; s.p[1] = 0; s.p[2] = type == Fx::SoftClip ? 1 : 0; s.p[3] = 1; const double f0 = 4987; const auto a = throughFx (s, 48000, 1, [f0] (int i) { return 0.5 * std::sin (kTwoPi * f0 * i / 48000); }); double worst = 0; for (double f = 150; f < 20000; f += 41) { const double h = std::round (f / f0) * f0; if (std::abs (f - h) > 60) worst = std::max (worst, toneLevel (a.l, 9600, 32768, f, 48000)); } CHECK (dB (worst / toneLevel (a.l, 9600, 32768, f0, 48000)) < -48, "%s aliases at %.1f dB", voiceFx[type].name, dB (worst / toneLevel (a.l, 9600, 32768, f0, 48000))); }
+    // Freeze holds a tone after the input has ended.
+    { auto u = std::make_unique<EffectUnit>(); u->prepare (48000, 0); auto s = fxSet (Fx::SpecFreeze, 48000); s.p[1] = 0; s.p[3] = 0; Audio a; for (int b = 0; b < 4500; ++b) { double l[32], r[32]; for (int i = 0; i < 32; ++i) l[i] = r[i] = b < 1500 ? tone (b * 32 + i) : 0; s.p[0] = b > 1200; u->process (s, l, r, 32); a.l.insert (a.l.end(), l, l + 32); a.r.insert (a.r.end(), r, r + 32); } const double held = toneLevel (a.l, 96000, 40000, 440, 48000); CHECK (std::abs (dB (held / 0.5)) < 3, "frozen tone at %.1f dB", dB (held / 0.5)); }
+}
+
+static void testReverbs()
+{
+    // Decay time by backward integration of an impulse response, against the Decay control.
+    for (double fs : { 48000.0, 96000.0 }) for (int kind : { MFx::Hall, MFx::Shimmer, MFx::Dark }) for (double want : { 1.5, 4.0 })
+    {
+        auto fx = std::make_unique<MasterEffect>(); fx->prepare (fs, kind); double p[5]; for (int i = 0; i < 5; ++i) p[i] = masterFx[kind].ctl[i].def; p[1] = unmap (masterFx[kind].ctl[1], want * 1000);
+        if (kind == MFx::Shimmer) { p[2] = 0; p[4] = 1; } if (kind == MFx::Hall) p[2] = 1; if (kind == MFx::Dark) { p[2] = 0; p[4] = 0; }
+        const int n = (int) (fs * want * 1.6) / 32 * 32; std::vector<double> l ((size_t) n), r ((size_t) n); l[0] = r[0] = 1; FxTime t; t.fs = fs;
+        for (int i = 0; i < n; i += 32) fx->processWet (p, t, l.data() + i, r.data() + i, 32);
+        // Judged in the mid band, where neither the low nor the high decay control acts.
+        for (auto* v : { &l, &r }) { OnePole a, b; const double ca = OnePole::coef (400, fs), cb = OnePole::coef (1500, fs); for (auto& x : *v) x = b.lp (a.hp (x, ca), cb); }
+        std::vector<double> e ((size_t) n + 1, 0); for (int i = n; --i >= 0;) e[(size_t) i] = e[(size_t) i + 1] + l[(size_t) i] * l[(size_t) i];
+        auto when = [&] (double db) { for (int i = 0; i < n; ++i) if (10 * std::log10 (e[(size_t) i] / e[0]) < db) return i / fs; return 99.0; };
+        const double t60 = (when (-35) - when (-5)) * 2; CHECK (std::abs (t60 / want - 1) < 0.3, "%s %.1f s measures %.2f s at %.0f", masterFx[kind].name, want, t60, fs);
+        double c = 0, a = 0, b = 0; for (int i = (int) (0.1 * fs); i < n; ++i) { c += l[(size_t) i] * r[(size_t) i]; a += l[(size_t) i] * l[(size_t) i]; b += r[(size_t) i] * r[(size_t) i]; } CHECK (std::abs (c / std::sqrt (a * b)) < 0.35, "%s correlation %.2f", masterFx[kind].name, c / std::sqrt (a * b));
+        // Echo density: the tail must sound like noise, not like separate echoes (kurtosis near 3).
+        double m2 = 0, m4 = 0; int k = 0; for (int i = (int) (0.25 * fs); i < (int) (0.4 * fs); ++i, ++k) { m2 += l[(size_t) i] * l[(size_t) i]; m4 += std::pow (l[(size_t) i], 4); } m2 /= k; m4 /= k; CHECK (m4 / (m2 * m2) < 5.5, "%s kurtosis %.1f", masterFx[kind].name, m4 / (m2 * m2));
+    }
+    // Shimmer: an octave appears above the input.
+    auto fx = std::make_unique<MasterEffect>(); fx->prepare (48000, MFx::Shimmer); double p[5]; for (int i = 0; i < 5; ++i) p[i] = masterFx[MFx::Shimmer].ctl[i].def; p[2] = 1; p[4] = 1; FxTime t; std::vector<double> l (192000), r;
+    for (size_t i = 0; i < l.size(); ++i) l[i] = 0.2 * std::sin (kTwoPi * 440 * (double) i / 48000); r = l; for (size_t i = 0; i < l.size(); i += 32) fx->processWet (p, t, l.data() + i, r.data() + i, 32);
+    auto band = [&] (double f) { double s = 0; for (double q = -8; q <= 8; q += 1) s += std::pow (toneLevel (l, 144000, 48000, f + q, 48000), 2); return s; }; CHECK (10 * std::log10 (band (880) / band (440)) > -30 && band (880) > 30 * band (740), "octave at %.1f dB", 10 * std::log10 (band (880) / band (440)));
+}
+
+static void testMasterEffects()
+{
+    Rng rng; rng.seed (77); MasterRack rack; rack.prepare (48000);
+    for (int kind = 0; kind < MFx::count; ++kind) for (int k = 0; k < 10; ++k)
+    {
+        const double fs = kRates[(kind + k) % 6]; auto fx = std::make_unique<MasterEffect>(); fx->prepare (fs, kind); double p[5]; for (int i = 0; i < 5; ++i) p[i] = k == 0 ? masterFx[kind].ctl[i].def : k < 3 ? k - 1 : rng.uni() < 0.5 ? rng.uni() : std::round (rng.uni());
+        if (k == 0 && kind == MFx::SpecFreeze) p[0] = 1; if (k == 0 && kind == MFx::Glitch) p[1] = 1;
+        FxTime t; t.fs = fs; t.sync = k & 1; t.divisionSeconds = 0.02 + rng.uni() * 2; t.divisionBeats = t.divisionSeconds * 2; const int n = (int) (fs * 2.5) / 32 * 32; std::vector<double> l ((size_t) n), r ((size_t) n);
+        for (int i = 0; i < n; ++i) { l[(size_t) i] = 0.4 * rng.bi(); r[(size_t) i] = 0.4 * rng.bi(); } double pk = 0, e = 0; bool fin = true;
+        for (int i = 0; i < n; i += 32) { t.beats = i / fs * 2; fx->processWet (p, t, l.data() + i, r.data() + i, 32); } for (int i = 0; i < n; ++i) { fin &= std::isfinite (l[(size_t) i] + r[(size_t) i]); pk = std::max ({ pk, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]) }); if (i > n / 2) e += l[(size_t) i] * l[(size_t) i]; }
+        CHECK (fin && pk < 14 && (k > 0 || std::sqrt (e / n * 2) > 0.01), "%s case %d: peak %.1f rms %.3f", masterFx[kind].name, k, pk, std::sqrt (e / n * 2));
+    }
+    CHECK (isValidOrder (defaultOrder()), "default order");
+}
+
+static void testRouting()
+{
+    auto level = [] (const std::function<void (ParamSnapshot&)>& f, double sec = 0.6) { auto e = std::make_unique<SynthEngine>(); sinePatch (e->params); f (e->params); e->prepare (48000); return render (*e, sec, 48000, { on (69) }); };
+    const auto dry = level ([] (ParamSnapshot&) {});
+    auto same = [&] (const Audio& a) { double d = 0; for (size_t i = 0; i < a.l.size(); ++i) d = std::max (d, std::abs (a.l[i] - dry.l[i])); return d; };
+    // The four chains: master distortion and a master effect act only where they should.
+    for (int chain = 0; chain < 4; ++chain)
+    {
+        const double dist = same (level ([=] (ParamSnapshot& p) { p.setAllVoices (VP::vChain, chain); p.global[GP::dsOn] = 1; p.global[GP::dsDrive] = 0.8; })), fx = same (level ([=] (ParamSnapshot& p) { p.setAllVoices (VP::vChain, chain); p.global[GP::xShiftOn] = 1; p.global[GP::xShiftMix] = 1; }));
+        CHECK ((dist > 0.01) == (chain == 0 || chain == 2) && (fx > 0.01) == (chain < 2), "chain %d: distortion %.3f, effects %.3f", chain, dist, fx);
+        CHECK (same (level ([=] (ParamSnapshot& p) { p.setAllVoices (VP::vChain, chain); })) < 1e-12, "chain %d alone is transparent", chain);
+    }
+    // Own output: the voice leaves the main output and arrives, at the same level, on its own.
+    { auto e = std::make_unique<SynthEngine>(); sinePatch (e->params); e->params.voice[1][VP::vChain] = VoiceChain::OwnOutput; e->prepare (48000); std::vector<std::vector<double>> buf (16, std::vector<double> (24000)); double* outs[16]; for (size_t i = 0; i < 16; ++i) outs[i] = buf[i].data(); std::vector<double> l (24000), r (24000); Event ev[2] { on (57), on (69) }; e->process (l.data(), r.data(), 24000, ev, 2, outs);
+      CHECK (toneLevel (l, 9600, 9600, 220, 48000) > 0.1 && toneLevel (l, 9600, 9600, 440, 48000) < 1e-4 && std::abs (dB (toneLevel (buf[2], 9600, 9600, 440, 48000) / toneLevel (l, 9600, 9600, 220, 48000))) < 0.05 && toneLevel (buf[0], 9600, 9600, 220, 48000) == 0, "own output"); }
+    // Dual mono: voice 1 left, voice 2 right.
+    { auto e = std::make_unique<SynthEngine>(); sinePatch (e->params); e->params.global[GP::gDual] = 1; e->prepare (48000); const auto a = render (*e, 0.6, 48000, { on (57), on (69) }); CHECK (toneLevel (a.l, 9600, 9600, 440, 48000) < 1e-6 && toneLevel (a.r, 9600, 9600, 220, 48000) < 1e-6 && toneLevel (a.r, 9600, 9600, 440, 48000) > 0.1, "dual mono"); }
+    // Serial with two full-wet shifters adds up; parallel keeps them apart.
+    auto two = [&] (int mode) { return level ([=] (ParamSnapshot& p) { p.global[GP::gRoute] = mode; for (int b : { (int) GP::xShiftOn, (int) GP::xMultitapOn }) { p.global[(size_t) b] = 1; p.global[(size_t) b + 6] = 1; } p.global[GP::xShiftP1] = unmap (masterFx[MFx::FreqShift].ctl[0], 100); p.global[GP::xShiftP3] = 0; p.global[GP::xShiftP4] = 0; p.global[GP::xMultitapP2] = 0; p.global[GP::xMultitapP1] = 0; }); };
+    const auto se = two (0), pa = two (1), hy = two (2);
+    CHECK (toneLevel (se.l, 14400, 9600, 440, 48000) < 0.003 && toneLevel (pa.l, 14400, 9600, 440, 48000) > 0.1 && toneLevel (hy.l, 14400, 9600, 440, 48000) < 0.003 && toneLevel (hy.l, 14400, 9600, 540, 48000) > 0.1, "serial %.4f, parallel %.3f, hybrid %.4f, shifted %.4f", toneLevel (se.l, 14400, 9600, 440, 48000), toneLevel (pa.l, 14400, 9600, 440, 48000), toneLevel (hy.l, 14400, 9600, 440, 48000), toneLevel (hy.l, 14400, 9600, 540, 48000));
+    // Cross-voice: voice 1's sound comes out of voice 2's effect.
+    { auto e = std::make_unique<SynthEngine>(); sinePatch (e->params); e->params.global[GP::gRoute] = RoutingMode::CrossVoice; e->params.global[GP::gCross] = 1; auto& v2 = e->params.voice[1]; v2[VP::x1Type] = Fx::FreqShift; v2[VP::x1Mix] = 1; v2[VP::x1P1] = unmap (voiceFx[Fx::FreqShift].ctl[0], 100); v2[VP::x1P3] = 0; v2[VP::x1P4] = 0; e->prepare (48000); const auto a = render (*e, 0.8, 48000, { on (69) }, 100); CHECK (toneLevel (a.l, 14400, 19200, 540, 48000) > 0.03, "cross-voice %.4f", toneLevel (a.l, 14400, 19200, 540, 48000)); }
+    // Effect tails outlive the note, then the engine goes quiet.
+    { auto e = std::make_unique<SynthEngine>(); sinePatch (e->params); e->params.setAllVoices (VP::aeRelease, 0.01); e->params.setAllVoices (VP::x1Type, Fx::DigitalDelay); e->params.setAllVoices (VP::x1P1, unmap (voiceFx[Fx::DigitalDelay].ctl[0], 500)); e->params.setAllVoices (VP::x1P2, 0.5); e->prepare (48000); const auto a = render (*e, 14, 48000, { on (69), off (69, 0.1) }); CHECK (e->activeVoices() == 0 && a.rms (26000, 30000) > 0.02 && a.rms (50500, 52000) > 0.01 && a.rms (620000) < 1e-6, "tail %.4f, end %.1e", a.rms (26000, 30000), a.rms (620000)); }
+    // Analog chain off is exact, and each stage does its work.
+    CHECK (same (level ([] (ParamSnapshot& p) { p.global[GP::tbOn] = 1; p.global[GP::tbMix] = 0; })) < 0.2, "tube dry");
+    const auto tube = level ([] (ParamSnapshot& p) { p.global[GP::tbOn] = 1; p.global[GP::tbDrive] = 0.6; p.global[GP::tbAsym] = 1; }); CHECK (toneLevel (tube.l, 14400, 9600, 880, 48000) > 0.02 * toneLevel (tube.l, 14400, 9600, 440, 48000), "asymmetric tube makes even harmonics");
+    const auto lp = level ([] (ParamSnapshot& p) { p.global[GP::mfOn] = 1; p.global[GP::mfCut] = 110; p.global[GP::mfRes] = 0; }); CHECK (dB (toneLevel (lp.l, 14400, 9600, 440, 48000) / toneLevel (dry.l, 14400, 9600, 440, 48000)) < -20, "master low pass");
+    const auto side = level ([] (ParamSnapshot& p) { p.global[GP::mfOn] = 1; p.global[GP::mfCut] = 110; p.global[GP::mfSides] = 1; }); CHECK (toneLevel (side.r, 14400, 9600, 440, 48000) > 8 * toneLevel (side.l, 14400, 9600, 440, 48000), "left only");
+}
+
+static void testFeedbackMatrix()
+{
+    // Each of the 42 paths alone at full amount, both signs, without protection: bounded for 6 s, and audible.
+    int heard = 0;
+    for (int s = 0; s < 7; ++s) for (int d = 0; d < 6; ++d) for (double amt : { 1.0, -1.0 })
+    {
+        auto run = [&] (double a) { auto e = std::make_unique<SynthEngine>(); auto& p = e->params; p.setAllVoices (VP::fCut, 2500); p.setAllVoices (VP::fRes, 0.8); p.setAllVoices (VP::aRand, 0); p.global[GP::gQuality] = 0; p.global[GP::fbOn] = 1; p.global[GP::fbProtect] = 0; p.global[GP::fbDamp] = 0; p.global[GP::fbCut] = 18000; p.global[GP::fbTime] = 3; p.global[GP::xTapeOn] = 1; p.global[GP::xGrainOn] = 1; p.global[(size_t) (GP::fOscOsc + s * 6 + d)] = a; e->prepare (48000); return render (*e, 6, 48000, { on (45), on (52) }); };
+        const auto a = run (amt); double dc = 0; for (size_t i = 144000; i < a.l.size(); ++i) dc += a.l[i]; dc /= 144000; CHECK (a.finite() && a.peak() <= 1 && std::abs (dc) < 0.01, "path %d>%d %+.0f: peak %.2f dc %.4f", s, d, amt, a.peak(), dc);
+        if (amt > 0) { const auto b = run (0); double diff = 0; for (size_t i = 24000; i < a.l.size(); ++i) diff += std::pow (a.l[i] - b.l[i], 2); const bool h = std::sqrt (diff / (double) a.l.size()) > 1e-4; heard += h; CHECK (h, "path %d>%d has no effect", s, d); }
+    }
+    std::printf ("  %d of 42 paths audible\n", heard);
+    // Everything at once, at every rate; then the note ends. Protection limits the level.
+    for (double fs : kRates) for (double protect : { 0.0, 1.0 })
+    {
+        auto e = std::make_unique<SynthEngine>(); auto& p = e->params; p.global[GP::fbOn] = 1; p.global[GP::fbProtect] = protect; p.global[GP::fbDamp] = 0; p.global[GP::gVolume] = 12; p.global[GP::gQuality] = 0; for (int i = 0; i < 42; ++i) p.global[(size_t) (GP::fOscOsc + i)] = (i % 5 == 0) ? -1 : 1; for (int k = 0; k < MFx::count; ++k) p.global[(size_t) (GP::xHallOn + k * 11)] = 1; p.setAllVoices (VP::x1Type, Fx::FeedbackFx); e->prepare (fs); const auto a = render (*e, 4, fs, { on (40), on (47), off (40, 2, fs), off (47, 2, fs) }); CHECK (a.finite() && a.peak() <= 1, "all paths at %.0f: %.2f", fs, a.peak());
+    }
+}
+
+static void testEffectsStress()
+{
+    // Random effects, routing, order, feedback and wiring. No allocation, always bounded.
+    Rng rng; rng.seed (555); long allocs = 0;
+    for (int i = 0; i < 72; ++i)
+    {
+        const double fs = kRates[i % 6]; auto e = std::make_unique<SynthEngine>(); auto roll = [&] { const double q = i % 2; randomPatch (e->params, rng, i & 1); e->params.global[GP::gQuality] = q; e->params.global[GP::fbOn] = rng.uni() < 0.6; }; roll(); e->prepare (fs); e->setModulation (randomWires (rng, 30));
+        std::vector<double> l (1024), r (1024); std::vector<std::vector<double>> own (16, std::vector<double> (1024)); double* outs[16]; for (size_t k = 0; k < 16; ++k) outs[k] = own[k].data(); double pk = 0; bool fin = true, useOwn = i % 3 == 0;
+        for (int b = 0; b < (int) (fs / 1024 * 1.4); ++b)
+        {
+            const int n = 1 + (int) (rng.uni() * 1023); if (rng.uni() < 0.06) roll(); if (rng.uni() < 0.05) { auto o = defaultOrder(); for (int k = 11; k > 0; --k) std::swap (o[(size_t) k], o[(size_t) (rng.uni() * (k + 1))]); e->setEffectOrder (o); }
+            e->setTransport (40 + rng.uni() * 200, b * 0.05, rng.uni() < 0.5); Event ev { rng.uni() < 0.6 ? Event::NoteOn : Event::NoteOff, 0, 0, 36 + (int) (rng.uni() * 48), 1 };
+            const long before = gAllocs; e->process (l.data(), r.data(), n, &ev, rng.uni() < 0.3, useOwn ? outs : nullptr); allocs += gAllocs - before;
+            for (int k = 0; k < n; ++k) { fin &= std::isfinite (l[(size_t) k] + r[(size_t) k] + own[3][(size_t) k]); pk = std::max ({ pk, std::abs (l[(size_t) k]), std::abs (r[(size_t) k]), std::abs (own[3][(size_t) k]) }); }
+        }
+        CHECK (fin && pk <= 1, "case %d: peak %.3f", i, pk);
+    }
+    CHECK (allocs == 0, "%ld allocations", allocs); std::printf ("  72 sessions, %ld allocations while processing\n", allocs);
+}
+
+static void testEffectsCpu()
+{
+    auto load = [] (const std::function<void (ParamSnapshot&)>& f, double* worst = nullptr) { auto e = std::make_unique<SynthEngine>(); f (e->params); e->params.setAllVoices (VP::aeSustain, 1); e->prepare (48000); std::vector<Event> ev; for (int i = 0; i < 8; ++i) ev.push_back (on (40 + 5 * i)); render (*e, 0.3, 48000, ev); std::vector<double> l (128), r (128); double w = 0; const auto t0 = std::chrono::steady_clock::now(); for (int i = 0; i < 750; ++i) { const auto a = std::chrono::steady_clock::now(); e->process (l.data(), r.data(), 128, nullptr, 0); w = std::max (w, std::chrono::duration<double> (std::chrono::steady_clock::now() - a).count()); } if (worst) *worst = w * 48000 / 128 * 100; return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / 2 * 100; };
+    const double base = load ([] (ParamSnapshot&) {}); std::printf ("  8 voices without effects: %.1f%% of a core\n  16 voice slots of one type, added cost:", base); double top = 0; int which = 0;
+    for (int t = 1; t < Fx::count; ++t) { const double c = load ([t] (ParamSnapshot& p) { p.setAllVoices (VP::x1Type, t); p.setAllVoices (VP::x2Type, t); }) - base; if (c > top) { top = c; which = t; } if ((t - 1) % 6 == 0) std::printf ("\n   "); std::printf (" %s %.1f%%;", voiceFx[t].name, c); }
+    std::printf ("\n  master modules:\n   "); for (int k = 0; k < MFx::count; ++k) std::printf (" %s %.1f%%;", masterFx[k].name, load ([k] (ParamSnapshot& p) { p.global[(size_t) (GP::xHallOn + k * 11)] = 1; }) - base);
+    double worst = 0; const double analog = load ([] (ParamSnapshot& p) { p.global[GP::tbOn] = p.global[GP::dsOn] = p.global[GP::mfOn] = 1; }) - base, typical = load ([] (ParamSnapshot& p) { p.setAllVoices (VP::x1Type, Fx::Chorus); p.setAllVoices (VP::x2Type, Fx::TapeDelay); p.global[GP::tbOn] = p.global[GP::xHallOn] = p.global[GP::xTapeOn] = p.global[GP::mfOn] = 1; }, &worst);
+    std::printf ("\n  analog chain %.1f%%; typical full patch %.1f%% in total, worst 128-sample block %.0f%%\n", analog, typical, worst); CHECK (typical < 100, "typical patch runs in real time"); (void) which;
+}
+
 static void testCpu()
 {
     static const char* names[] = { "Eco", "Normal", "High", "Ultra" };
@@ -954,10 +1127,14 @@ int main (int argc, char** argv)
         { "aliasing", testAliasing }, { "oscillator sync", testSync }, { "FM", testFm }, { "filter response", testFilterResponse }, { "filter resonance", testFilterResonance },
         { "envelope timing", testEnvelopeTiming }, { "clicks", testClicks }, { "voice allocation and stealing", testAllocation }, { "MIDI", testMidi }, { "MPE", testMpe },
         { "glide", testGlide }, { "stereo", testStereo }, { "independent voices", testIndependentVoices }, { "user wavetable", testUserWavetable },
-        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
+        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "voice effects", testVoiceEffects }, { "reverbs", testReverbs }, { "master effects", testMasterEffects }, { "routing chains", testRouting }, { "feedback matrix", testFeedbackMatrix }, { "effects stress", testEffectsStress }, { "effects load", testEffectsCpu }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
+    // "--part 2 4" runs the second of four parts, so that a test runner can work in parallel.
+    const bool parts = argc == 4 && std::strcmp (argv[1], "--part") == 0; int index = 0;
     for (auto& t : tests)
     {
-        if (argc > 1 && ! std::strstr (t.name, argv[1])) continue;
+        const int i = index++;
+        if (parts && i % std::atoi (argv[3]) != std::atoi (argv[2]) - 1) continue;
+        if (! parts && argc > 1 && ! std::strstr (t.name, argv[1])) continue;
         gTest = t.name; const int before = gFailed;
         std::printf ("%s\n", t.name); std::fflush (stdout);
         const auto t0 = std::chrono::steady_clock::now();

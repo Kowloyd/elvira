@@ -57,10 +57,19 @@ int main (int argc, char** argv)
     check (play<double> (*a, 48000, 64, 0.5, { 60 }) > 0.01, "64-bit buffers");
     a->releaseResources(); a->setProcessingPrecision (juce::AudioProcessor::singlePrecision);
 
-    juce::AudioProcessor::BusesLayout mono; mono.outputBuses.add (juce::AudioChannelSet::mono());
+    auto mono = a->getBusesLayout(); mono.outputBuses.getReference (0) = juce::AudioChannelSet::mono();
+    check (mono.outputBuses.size() == 9, "main output and eight voice outputs offered");
     check (a->setBusesLayout (mono), "mono output accepted");
     a->setRateAndBufferSizeDetails (48000, 256); a->prepareToPlay (48000, 256);
     check (play<float> (*a, 48000, 256, 0.4, { 60 }) > 0.01, "mono plays");
+
+    {
+        // Voice 1 on its own output: silent in the main output, present on bus 2.
+        auto v = make (48000, 256); auto lay = v->getBusesLayout(); for (auto& b : lay.outputBuses) b = juce::AudioChannelSet::stereo(); const bool all = v->setBusesLayout (lay); check (all, "all outputs enabled: " + juce::String (v->getTotalNumOutputChannels()) + " channels");
+        for (auto* p : v->getParameters()) if (p->getName (100) == "V1 Voice Chain") p->setValue (1.0f);
+        v->prepareToPlay (48000, 256); juce::AudioBuffer<float> x (v->getTotalNumOutputChannels(), 256); double mainRms = 0, own = 0; for (int i = 0; i < 80; ++i) { juce::MidiBuffer m; if (i == 0) m.addEvent (juce::MidiMessage::noteOn (1, 60, 0.9f), 0); x.clear(); v->processBlock (x, m); mainRms += x.getRMSLevel (0, 0, 256); own += x.getRMSLevel (2, 0, 256); }
+        check (own / 80 > 0.02 && mainRms / 80 < 1e-6, "voice 1 plays on its own output: " + juce::String (own / 80, 3) + ", main " + juce::String (mainRms / 80, 5));
+    }
 
     // State: change many parameters, save, load into a new instance, compare values and sound.
     auto b = make (48000, 512), c = make (48000, 512);

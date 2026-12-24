@@ -1,7 +1,8 @@
 # Queen Elmyra Expanded
 
 Eight-voice, 24-oscillator experimental synthesizer. C++20, JUCE 9, CMake.
-Version 0.4.0: phases 1 (foundation), 2 (synthesis), 3 (modulation) and 4 (sequencing) of 10.
+Version 0.5.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing) and
+5 (effects) of 10.
 
 - `docs/IMPLEMENTATION_PLAN.md`: architecture, risks and all ten phases
 - `docs/PHASE_REPORT.md`: what works, what was tested, what remains
@@ -63,12 +64,12 @@ a copy that you downloaded rather than built yourself.
 ## Test
 
 ```
-ctest --test-dir build -C Release --output-on-failure
+ctest --test-dir build -C Release --output-on-failure --parallel 4
 ```
 
 | Test | Checks |
 |---|---|
-| `dsp` | The engine: about 6,400 checks at all six sample rates, plus CPU load |
+| `dsp_1` to `dsp_4` | The engine: about 8400 checks at all six sample rates, plus CPU load |
 | `panel` | Every parameter has one working control; linked editing; patch files |
 | `vst3_host` | Loads the finished VST3 as a DAW does: sound, state, mono/stereo, 32/64-bit |
 
@@ -100,6 +101,16 @@ To build only the engine and its tests, without JUCE: `-DQEX_BUILD_PLUGIN=OFF`.
 - Choose a lane, then drag across the steps. The four rows below switch a step on, give
   it a note, accent it, or slide into it.
 - **Value** goes to the patchbay as *Seq value* and can control anything there.
+
+### Effects page
+
+- Each voice has two slots. With **Edit all voices** on, all voices get the same effects.
+- In the master rack, click a light to switch a module on, its name to edit it, and the
+  arrows to move it.
+- **Freeze** holds the sound while its Freeze control is above half.
+- In the feedback matrix, drag a crossing up or down. Double-click for zero.
+- For separate voice outputs, enable the plugin's extra outputs in the host and set the
+  voice's chain to **Own output**.
 
 ## Licensing
 

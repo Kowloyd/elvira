@@ -50,6 +50,8 @@ public:
     qe::SequencePatch sequences;
     void commitSequences (bool tellHost = true);
     int seqVersion = 0;
+    qe::EffectOrder effectOrder = qe::defaultOrder();
+    void commitEffectOrder (bool tellHost = true);
     void setRecording (int sequence);   // -1 stops
     const qe::SynthEngine& live() const { return engine; }
     void setViewedVoice (int v) { engine.viewedVoice = v; }
@@ -84,6 +86,7 @@ private:
     std::array<std::atomic<float>*, qe::GP::count> globalRaw {};
 
     std::vector<double> scratchL, scratchR;
+    std::array<std::vector<double>, 2 * qe::kNumVoices> voiceScratch;
     std::vector<qe::Event> events;
     juce::MidiBuffer midiOutput;
     std::atomic<bool> resetRequested { false };

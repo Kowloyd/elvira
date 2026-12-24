@@ -5,6 +5,9 @@
 #include "../Voices/VoiceAllocator.h"
 #include "../Sequencer/StepSequencer.h"
 #include "../Arpeggiator/ArpeggiatorEngine.h"
+#include "../MasterProcessing/AnalogChain.h"
+#include "../MasterProcessing/FeedbackMatrix.h"
+#include "../Routing/MasterRouting.h"
 #include <atomic>
 
 namespace qe
@@ -20,7 +23,12 @@ public:
     void reset();
 
     // Audio thread. Events must be sorted by offset.
-    void process (double* left, double* right, int numSamples, const Event* events, int numEvents);
+    // voiceOuts: 16 channel pointers (left and right of each voice) for voices routed to
+    // their own output, or null; those voices then join the main output.
+    void process (double* left, double* right, int numSamples, const Event* events, int numEvents, double* const* voiceOuts = nullptr);
+
+    // Message thread: order of the master modules.
+    void setEffectOrder (const EffectOrder& o) { orderInbox.write (o); }
 
     // Audio-thread parameter values. The host wrapper refreshes these before process().
     ParamSnapshot params;
@@ -71,6 +79,10 @@ private:
     void updateQuality();
     void updateSources (int n);
     void setUnisonFor (int voice);
+    void runMaster (double* l, double* r, int n);
+    void runVoiceEffects (int voice, int n);
+    FxTime fxTime (bool sync, int division) const noexcept;
+    AnalogChain::Settings analogSettings() const;
     void noteFromKeyboard (const Event&);
     void playNote (bool on, int note, int channel, double velocity, double offset, bool arp);
     VoiceAllocator::Config arpConfig() const;
@@ -113,6 +125,20 @@ private:
     std::array<std::atomic<float>, VP::count> effView {};
     std::array<std::atomic<float>, GP::count> effGlobalView {};
     std::atomic<double> bpmView { 120 };
+
+    // Effects, routing and feedback
+    struct VoiceFxState { EffectUnit slot[2]; double quiet = 1e9; bool running = false; std::array<double, Voice::kMaxBlock> l {}, r {}; };
+    std::unique_ptr<std::array<VoiceFxState, kNumVoices>> voiceFx;
+    std::array<AnalogChain, 2> analog;
+    MasterRack rack;
+    std::unique_ptr<MasterRack::Settings> rackSettings;
+    FeedbackMatrix feedback;
+    FeedbackMatrix::Settings feedbackSettings;
+    TripleBuffer<EffectOrder> orderInbox;
+    double blockBeat = 0;
+    std::array<std::array<std::array<double, 128>, 2>, kNumVoices> crossTap {};   // recent output of each voice, read 32 samples late by the next one
+    int crossPos = 0;
+    std::array<std::array<double, Voice::kMaxBlock>, 10> bus {};   // five stereo buses, indexed by VoiceChain
 
     // Sequencers and arpeggiator
     TripleBuffer<SequencePatch> seqInbox;

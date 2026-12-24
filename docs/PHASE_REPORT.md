@@ -3,6 +3,78 @@
 Newest phase first. The limits and "not tested" lists of older phases still apply
 unless a newer phase says otherwise.
 
+# Phase 5: effects, routing and feedback (version 0.5.0)
+
+24 December 2026. Built and tested on Linux x64. Windows and Linux are also built and
+tested on GitHub. macOS is still switched off at the owner's request.
+
+## Completed
+
+- **Sixteen voice effect slots**, two per voice, serial or parallel, with **35 effects**:
+  modulation, delay, distortion, spectral, pitch, experimental and spatial. Each has
+  four controls, mix, input, output and bypass, and tempo sync where it makes sense.
+- **Analog-style master chain:** four tube types with bias, harmonics, asymmetry and sag;
+  eight distortion modes; stereo filter with separate or opposite sides
+- **Twelve master modules:** Hall, Shimmer and Dark reverbs, multitap, tape echo, spectral
+  delay, granular, frequency shifter, chorus, freeze, glitch, feedback network. Their
+  order can be changed.
+- **Routing:** Serial, Parallel, Hybrid and Cross-Voice; dual mono; five chains per voice
+- **Eight separate stereo outputs** in the plugin, one per voice
+- **Feedback matrix:** seven sources into six inputs, with filter, damping, delay and
+  protection
+- All continuous controls are modulation destinations. The patchbay has four pages.
+- **Effects page** with a drawing of the actual signal path; four new patches
+
+## Test results
+
+| Test | Result |
+|---|---|
+| All DSP checks | 8,396 passed, 0 failed |
+| Demo rendered again with all effects off | identical to phase 2, bit for bit |
+| Every voice effect | exactly transparent at mix 0; audible and bounded at default and extreme settings |
+| Reverb decay time, 12 cases | within 30 % of the Decay control in the mid band |
+| Delay times, free and synced | within 2 samples |
+| Pitch shifter, four intervals | within 6 cents |
+| Four main distortions at 5 kHz | aliases below -48 dB |
+| All 42 feedback paths at full amount, both signs, no protection | bounded, all audible |
+| 72 random sessions with effects, reordering and voice outputs | bounded, no memory allocated |
+| VST3 host check | voice output, state and mono/stereo passed |
+
+CPU: a patch with eight voices, sixteen voice effects, tube, filter, tape echo and Hall
+used 25-37 % of one core of the build server at 48 kHz, Normal. Single 128-sample blocks
+peaked at 39-68 %. Sixteen distortions are the most expensive single choice, at
+roughly 10-35 % extra.
+
+## DSP decisions
+
+- Distortions run at 4x oversampling with minimum-delay filters. Dry and wet are mixed
+  inside, so blending does not cancel.
+- Reverbs are 16-line feedback delay networks with modulated lines and separate low
+  and high decay.
+- The pitch shifter splices where the waveform matches best. A simpler version was
+  about 60 cents off at one octave down and was replaced.
+- Every feedback input passes a DC blocker, two filters, a level control and a limiter.
+- Voice effects run on after the voice ends, until they are silent.
+
+## Known limits
+
+- The tube and distortion stages are behavioural models, not circuit simulations.
+- Spectral effects delay their wet signal by one window, about 43 ms at 48 kHz. This is
+  not reported to the host, because the dry signal is not delayed.
+- Feedback has a minimum delay of 32 samples. Tuned feedback above about 1.5 kHz is
+  therefore not possible through the matrix.
+- Dual mono keeps voices apart up to the master modules. Reverbs, chorus and other
+  stereo modules still spread them.
+- Delays reach two seconds; longer tempo divisions are shortened to that.
+- The feedback matrix has no oscillator source from other voices; use the patchbay.
+
+## New and modified files
+
+New: `Source/Effects/*`, `Source/MasterProcessing/*`, `Source/Routing/*`,
+`Source/GUI/FxPage.*`. Modified: `Parameters.h`, `SynthEngine.*`, `Voice.*`,
+`StarterPatches.cpp`, `PluginProcessor.*`, `PluginEditor.*`, `ModPage.cpp`, `Controls.h`,
+tests, tools and `CMakeLists.txt`.
+
 # Phase 4: sequencing (version 0.4.0)
 
 24 December 2026. Built and tested on Linux x64. Windows and Linux are also built and
@@ -212,7 +284,7 @@ and listening by a person.
 
 ## Remaining
 
-Phases 5 to 10: effects, feedback and routing; drone, chord, microtonal, morph and randomize; final
+Phases 6 to 10: drone, chord, microtonal, morph and randomize; final
 interface; 300 presets; optimization; release builds.
 
 ## Source files (all new)

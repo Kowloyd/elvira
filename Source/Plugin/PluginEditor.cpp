@@ -285,9 +285,10 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     for (auto* c : getChildren()) if (c->getY() >= 108 && c->getBottom() <= 742) soundPage.add (c);
     modPage = std::make_unique<ModPage> (ctx); addChildComponent (*modPage); modPage->setBounds (0, 110, kWidth, 630);
     seqPage = std::make_unique<SeqPage> (ctx, [this] (int v) { selectVoice (v); }); addChildComponent (*seqPage); seqPage->setBounds (0, 110, kWidth, 630);
-    const char* names[] = { "Sound", "Modulation", "Sequencer" };
-    for (int i = 0; i < 3; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
-    for (int i = 0; i < 3; ++i) pageButtons[i].setBounds (1086, 57 + i * 17, 92, 16);
+    fxPage = std::make_unique<FxPage> (ctx); addChildComponent (*fxPage); fxPage->setBounds (0, 110, kWidth, 630);
+    const char* names[] = { "Sound", "Mod", "Seq", "Effects" };
+    for (int i = 0; i < 4; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
+    for (int i = 0; i < 4; ++i) pageButtons[i].setBounds (1074 + (i % 2) * 53, 58 + (i / 2) * 24, 51, 22);
 
     setSize (kWidth, kHeight);
     showPage (0);
@@ -303,7 +304,7 @@ void Panel::selectVoice (int v)
 {
     ctx.voice = v;
     proc.setViewedVoice (v);
-    modPage->rebindVoice(); seqPage->rebindVoice();
+    modPage->rebindVoice(); seqPage->rebindVoice(); fxPage->rebindVoice();
     for (auto* c : controls) c->rebind();
     for (auto* b : voiceButtons) b->repaint();
     timerCallback();
@@ -313,9 +314,9 @@ void Panel::showPage (int p)
 {
     page = p;
     for (auto* c : soundPage) c->setVisible (p == 0);
-    modPage->setVisible (p == 1); seqPage->setVisible (p == 2);
-    for (int i = 0; i < 3; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
-    if (p == 0) updateRelevance(); else if (p == 1) modPage->refresh(); else seqPage->refresh();
+    modPage->setVisible (p == 1); seqPage->setVisible (p == 2); fxPage->setVisible (p == 3);
+    for (int i = 0; i < 4; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
+    if (p == 0) updateRelevance(); else if (p == 1) modPage->refresh(); else if (p == 2) seqPage->refresh(); else fxPage->refresh();
 }
 
 void Panel::updateLiveValues()
@@ -328,7 +329,7 @@ void Panel::updateLiveValues()
         if (qe::ModDst::isGlobal (c.dest)) g[(size_t) (c.dest - qe::ModDst::Global)] = true;
         else if (qe::ModDst::isVoice (c.dest) && ! c.isAudioRate() && (c.targetVoice == 0 || c.targetVoice == ctx.voice + 1)) v[(size_t) c.dest] = true;
     }
-    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls(), &seqPage->getControls() }) for (auto* c : *set)
+    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls(), &seqPage->getControls(), &fxPage->getControls() }) for (auto* c : *set)
         if (auto* k = dynamic_cast<Knob*> (c))
         {
             const int d = k->destination(); const bool global = qe::ModDst::isGlobal (d); const size_t i = (size_t) (global ? d - qe::ModDst::Global : d);
@@ -368,7 +369,7 @@ void Panel::timerCallback()
 {
     for (int v = 0; v < voiceButtons.size(); ++v) voiceButtons[v]->setLevel ((float) proc.voiceMeter (v));
     if (page == 0) { for (auto* d : displays) d->refresh(); updateRelevance(); }
-    else if (page == 1) modPage->refresh(); else seqPage->refresh();
+    else if (page == 1) modPage->refresh(); else if (page == 2) seqPage->refresh(); else fxPage->refresh();
     updateLiveValues();
     if (shownPatch != proc.patchName) { shownPatch = proc.patchName; patches.setText (shownPatch, juce::dontSendNotification); }
     if (messageTicks > 0 && --messageTicks == 0) repaint();

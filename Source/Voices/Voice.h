@@ -39,6 +39,9 @@ public:
     void process (const Values&, const std::array<double, GP::count>&, const Expression&, const VoiceMod&, const Voice* voices, int osPos,
                   const Wavetable* user, const SharedTables*, int n);
 
+    // Feedback entering this voice in the next block, or null.
+    const double* feedbackOsc = nullptr; const double* feedbackFilter[2] {};
+
     bool isActive() const { return active; }
     bool isGated() const { return gate || (pending.active && ! pending.released); }
     int  getNote() const { return pending.active ? pending.note : note; }
@@ -56,7 +59,7 @@ public:
     double modEnv() const { return active ? mod.modulation() : 0.0; }
     double tapNow (int i) const { return active ? last[(size_t) i] : 0.0; }   // osc A, B, C, output
 
-    std::array<double, kMaxBlock> outL {}, outR {};
+    std::array<double, kMaxBlock> outL {}, outR {}, oscOut {};   // oscOut: mixer signal before the filter
 
 private:
     void begin (int note, int channel, double velocity, bool fresh, bool overlapped, double glideFrom);

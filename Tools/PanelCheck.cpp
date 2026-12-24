@@ -27,7 +27,6 @@ int main (int argc, char** argv)
 {
     const juce::ScopedJuceInitialiser_GUI init;
     QexProcessor proc;
-    proc.enableAllBuses();
     proc.setRateAndBufferSizeDetails (48000, 512); proc.prepareToPlay (48000, 512);
     QexEditor editor (proc);
 
@@ -96,20 +95,25 @@ int main (int argc, char** argv)
     check (eq && seqs.seq[0].steps[0].gate, "sequences survive a patch file"); file.deleteFile();
     proc.loadStarterPatch (0); proc.setRecording (0); run (proc, 0.2, { 65 }); proc.setRecording (-1);
     check (proc.sequences.seq[0].steps[0].gate && proc.sequences.seq[0].steps[0].note == 65, "a played key is recorded");
+    // Effect order: move a module, save, restore
+    auto& fp = editor.getPanel().effectsPage(); fp.showModule (qe::MFx::Hall); fp.moveModule (-1); fp.moveModule (-1); const auto moved = proc.effectOrder;
+    check (moved != qe::defaultOrder() && qe::isValidOrder (moved), "a master module moves in the rack");
+    proc.savePatchFile (file); proc.loadStarterPatch (0); const bool back = proc.effectOrder == qe::defaultOrder(); proc.loadPatchFile (file); check (back && proc.effectOrder == moved, "the effect order survives a patch file"); file.deleteFile();
     editor.getPanel().showPage (0);
     proc.loadStarterPatch (argc > 2 ? 10 : 9);
     run (proc, 3.0, { 36, 43, 50, 57 });
     juce::Timer::callAfterDelay (400, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });   // lets the panel refresh
     juce::MessageManager::getInstance()->runDispatchLoop();
     if (argc > 1)
-        for (int pg : { 0, 1, 2 })
+        for (int pg : { 0, 1, 2, 3 })
         {
             editor.getPanel().showPage (pg);
             if (pg == 1) { proc.loadStarterPatch (11); run (proc, 1.0, { 45, 52, 57, 64 }); page.refresh(); page.select (0); }
             if (pg == 2) { proc.loadStarterPatch (15); auto* pl = proc.globalParam (qe::GP::gPlay); pl->setValueNotifyingHost (1); run (proc, 1.3, {}); sp.refresh(); }
+            if (pg == 3) { proc.loadStarterPatch (20); run (proc, 1.5, { 33, 40, 48 }); fp.showModule (qe::MFx::TapeEcho); fp.refresh(); }
             editor.setSize (1200, 850);
             const auto img = editor.createComponentSnapshot (editor.getLocalBounds());
-            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
+            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 3 ? "effects.png" : pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
             out.deleteFile(); juce::FileOutputStream s (out); juce::PNGImageFormat().writeImageToStream (img, s);
         }
     if (argc > 1)

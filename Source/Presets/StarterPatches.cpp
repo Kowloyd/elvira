@@ -125,6 +125,24 @@ const std::vector<Patch>& starterPatches()
           { { "a_wave", 5 }, { "a_pw", 0.3 }, { "a_level", 0.6 }, { "b_level", 0.3 }, { "b_wave", 2 }, { "b_fine", 7 }, { "f_type", 1 }, { "f_cutoff", 900 }, { "f_reso", 0.4 }, { "f_env", 3 }, { "fe_decay", 0.25 }, { "fe_sustain", 0.1 }, { "ae_decay", 0.3 }, { "ae_sustain", 0.4 }, { "ae_release", 0.25 } },
           { { "ar_on", 1 }, { "ar_oct", 2 }, { "ar_swing", 0.15 }, { "ar_accent", 3 }, { "ar_hold", 1 }, { "g_volume", 1 } }, {},
           { { ModSrc::GLfo1, "f_cutoff", 0.14 }, { ModSrc::GLfo2, "a_pw", 0.2 }, { ModSrc::Velocity, "f_env", 0.12 }, { ModSrc::NoteRandom, "v_pan", 0.25 } }, chainSequences },
+        // Phase 5: effects, routing and feedback
+        { "Cathedral of Rust",
+          { { "a_wave", 6 }, { "a_table", 2 }, { "a_level", 0.45 }, { "b_level", 0.35 }, { "b_wave", 1 }, { "b_oct", -1 }, { "c_type", 0 }, { "c_level", 0.35 }, { "c_r_excite", 0.7 }, { "c_r_material", 0.8 }, { "f_type", 8 }, { "f_cutoff", 1100 }, { "f_reso", 0.35 }, { "ae_attack", 1.8 }, { "ae_release", 4 }, { "ae_sustain", 1 },
+            { "fx1_type", 2 }, { "fx1_mix", 0.5 }, { "fx2_type", 13 }, { "fx2_p1", 0.35 }, { "fx2_mix", 0.6 }, { "l1_rate", 0.08 } },
+          { { "tb_on", 1 }, { "tb_drive", 0.35 }, { "tb_type", 3 }, { "mx_dark_on", 1 }, { "mx_dark_mix", 0.45 }, { "mx_dark_p2", 0.6 }, { "mx_sdel_on", 1 }, { "mx_sdel_mix", 0.3 }, { "g_volume", 8 } }, {},
+          { { ModSrc::Lfo1, "a_wtpos", 0.35 }, { ModSrc::GLfo1, "mx_sdel_p3", 0.4 }, { ModSrc::NoteRandom, "v_pan", 0.35 } } },
+        { "Glass Snow",
+          { { "a_level", 0 }, { "c_type", 0 }, { "c_level", 0.8 }, { "c_r_decay", 3 }, { "c_r_material", 1 }, { "c_r_damp", 0.4 }, { "ae_attack", 0.001 }, { "ae_sustain", 1 }, { "ae_release", 2.5 }, { "fx1_type", 27 }, { "fx1_p1", 0.62 }, { "fx1_p2", 0.6 }, { "fx1_p3", 0.75 }, { "fx1_p4", 0.7 }, { "fx1_mix", 0.4 } },
+          { { "mx_shim_on", 1 }, { "mx_shim_mix", 0.45 }, { "mx_shim_p2", 0.6 }, { "mx_shim_p3", 0.7 }, { "mx_mtap_on", 1 }, { "mx_mtap_mix", 0.25 }, { "mx_mtap_sync", 1 }, { "mx_mtap_div", 11 }, { "g_route", 1 }, { "g_volume", 1 } }, {}, { { ModSrc::NoteRandom, "v_pan", 0.4 }, { ModSrc::GLfo2, "fx1_p4", 0.2 } } },
+        { "Howling Loop",
+          { { "a_wave", 2 }, { "a_level", 0.4 }, { "a_oct", -1 }, { "f_type", 4 }, { "f_cutoff", 500 }, { "f_reso", 0.55 }, { "ae_attack", 0.8 }, { "ae_release", 3 }, { "ae_sustain", 1 }, { "fx1_type", 4 }, { "fx1_mix", 0.6 }, { "fx1_p1", 0.25 }, { "l1_rate", 0.15 }, { "l1_wave", 8 } },
+          { { "fb_on", 1 }, { "fb3_filter", 0.75 }, { "fb5_osc", 0.25 }, { "fb6_vfx", 0.35 }, { "fb_time", 7 }, { "fb_cutoff", 3500 }, { "mx_tape_on", 1 }, { "mx_tape_mix", 0.35 }, { "mx_hall_on", 1 }, { "mx_hall_mix", 0.3 }, { "ds_on", 1 }, { "ds_mode", 3 }, { "ds_drive", 0.35 }, { "g_volume", 4 } }, {},
+          { { ModSrc::Lfo1, "f_cutoff", 0.16 }, { ModSrc::GLfo1, "fb_time", 0.2 }, { ModSrc::ModWheel, "fb3_filter", 0.4 } } },
+        { "Dub Factory",
+          { { "a_wave", 5 }, { "a_pw", 0.35 }, { "a_level", 0.6 }, { "f_type", 1 }, { "f_cutoff", 700 }, { "f_reso", 0.4 }, { "f_env", 3 }, { "fe_decay", 0.16 }, { "fe_sustain", 0 }, { "ae_decay", 0.25 }, { "ae_mode", 1 }, { "ae_release", 0.15 }, { "fx1_type", 16 }, { "fx1_p1", 0.25 }, { "fx1_mix", 0.4 } },
+          { { "mx_tape_on", 1 }, { "mx_tape_sync", 1 }, { "mx_tape_div", 14 }, { "mx_tape_p2", 0.72 }, { "mx_tape_mix", 0.45 }, { "mx_glitch_on", 1 }, { "mx_glitch_sync", 1 }, { "mx_glitch_div", 9 }, { "mx_glitch_p2", 0.2 }, { "mx_glitch_mix", 1 }, { "mx_hall_on", 1 }, { "mx_hall_mix", 0.18 }, { "mx_hall_p2", 0.35 }, { "tb_on", 1 }, { "tb_drive", 0.3 }, { "mf_on", 1 }, { "mf_mode", 1 }, { "mf_cutoff", 45 }, { "g_volume", 5 } },
+          { { { "sq_on", 1 }, { "sq_div", 12 } }, { { "sq_on", 1 }, { "sq_length", 5 }, { "sq_div", 14 }, { "v_pan", -0.4 }, { "v_level", 0.5 } }, { { "sq_on", 1 }, { "sq_length", 7 }, { "sq_div", 11 }, { "v_pan", 0.4 }, { "v_level", 0.5 } } },
+          { { ModSrc::GLfo1, "f_cutoff", 0.12 }, { ModSrc::SeqMod, "mx_tape_p2", 0.2, 1, 0 } }, clockworkSequences },
     };
     return bank;
 }
