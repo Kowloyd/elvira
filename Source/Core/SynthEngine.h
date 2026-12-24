@@ -8,6 +8,9 @@
 #include "../MasterProcessing/AnalogChain.h"
 #include "../MasterProcessing/FeedbackMatrix.h"
 #include "../Routing/MasterRouting.h"
+#include "../Performance/Generative.h"
+#include "../Performance/Harmony.h"
+#include "../Performance/Morph.h"
 #include <atomic>
 
 namespace qe
@@ -26,6 +29,11 @@ public:
     // voiceOuts: 16 channel pointers (left and right of each voice) for voices routed to
     // their own output, or null; those voices then join the main output.
     void process (double* left, double* right, int numSamples, const Event* events, int numEvents, double* const* voiceOuts = nullptr);
+
+    // Message thread: custom scale and chord memory; the two states of the morph.
+    void setHarmony (const HarmonyData& h) { harmonyInbox.write (h); }
+    void setMorph (const MorphPair& m) { morphInbox->write (m); }
+    double morphView() const noexcept { return morphShown.load (std::memory_order_relaxed); }
 
     // Message thread: order of the master modules.
     void setEffectOrder (const EffectOrder& o) { orderInbox.write (o); }
@@ -75,6 +83,7 @@ public:
 
 private:
     void handleEvent (const Event&);
+    void releaseKeyboard (VoiceAllocator::Commands&);
     void apply (const VoiceAllocator::Commands&, double offset = 0);
     void updateQuality();
     void updateSources (int n);
@@ -89,12 +98,25 @@ private:
     void runSequencers();
     int samplesToNextStep (int limit) const;
     void updateOwnership();
+    void keyIn (bool on, int note, int channel, double velocity);
+    void independentNote (bool on, int note, int channel, double velocity);
+    void startVoice (int voice, int note, int channel, double velocity, bool overlapped, double offset);
+    void updateDrones (int n);
+    void updateMorph (int n);
+    void updateHarmony();
+    void updateGenerative (int voice);
+    double tuned (int note) const noexcept { return tuning.isPlain() ? 0.0 : tuning.pitch (note) - note; }
+    int playMode() const { return (int) params.global[GP::gMode]; }
+    bool isGenerative (int v) const { return playMode() == 7 && params.voice[(size_t) v][VP::vOn] > 0.5 && params.voice[(size_t) v][VP::sqOn] < 0.5 && ! drones[(size_t) v].owned; }
+    int stepDivision (int v) const { return (int) (isGenerative (v) ? params.global[GP::gnDiv] : params.voice[(size_t) v][VP::sqDiv]); }
+    double stepBeats (int v) const { return GlobalClock::divisionBeats (stepDivision (v)) * (isGenerative (v) ? Generative::speeds[v & 7] : 1.0); }
+    bool stepSynced (int v) const { return isGenerative (v) || params.voice[(size_t) v][VP::sqSync] > 0.5; }
     void sequencerNote (int seq, const StepSequencer::Hit&);
     void emit (bool on, int note, int channel, double velocity);
     StepSequencer::Settings sequencerSettings (int seq) const;
     ArpeggiatorEngine::Settings arpSettings() const;
-    double sequencerPosition (int seq) const { return params.voice[(size_t) seq][VP::sqSync] > 0.5 ? (clock.beats() - seqOrigin) / GlobalClock::divisionBeats ((int) params.voice[(size_t) seq][VP::sqDiv]) : freePos[(size_t) seq]; }
-    double sequencerSpeed (int seq) const { return params.voice[(size_t) seq][VP::sqSync] > 0.5 ? clock.bpm() / 60.0 / fs / GlobalClock::divisionBeats ((int) params.voice[(size_t) seq][VP::sqDiv]) : eff[(size_t) seq][VP::sqRate] / fs; }
+    double sequencerPosition (int seq) const { return stepSynced (seq) ? (clock.beats() - seqOrigin) / stepBeats (seq) : freePos[(size_t) seq]; }
+    double sequencerSpeed (int seq) const { return stepSynced (seq) ? clock.bpm() / 60.0 / fs / stepBeats (seq) : eff[(size_t) seq][VP::sqRate] / fs; }
     double arpPosition() const { return params.global[GP::arSync] > 0.5 ? (clock.beats() - arpOrigin) / GlobalClock::divisionBeats ((int) params.global[GP::arDiv]) : arpFree; }
     double arpSpeed() const { return params.global[GP::arSync] > 0.5 ? clock.bpm() / 60.0 / fs / GlobalClock::divisionBeats ((int) params.global[GP::arDiv]) : effGlobal[GP::arRate] / fs; }
     VoiceAllocator::Config allocConfig() const;
@@ -139,6 +161,17 @@ private:
     std::array<std::array<std::array<double, 128>, 2>, kNumVoices> crossTap {};   // recent output of each voice, read 32 samples late by the next one
     int crossPos = 0;
     std::array<std::array<double, Voice::kMaxBlock>, 10> bus {};   // five stereo buses, indexed by VoiceChain
+
+    // Harmony, drones, independent voices and morph
+    TripleBuffer<HarmonyData> harmonyInbox; HarmonyData harmony; Tuning tuning; int tuningKey = -1;
+    struct ChordKey { ChordEngine::Chord chord; }; std::array<ChordKey, 128> chordOf {}; std::array<int, 128> chordUses {};
+    struct Strum { int wait = 0, note = 0, channel = 0, key = 0; double velocity = 0; }; std::array<Strum, 64> strums; int numStrums = 0;
+    struct DroneVoice { bool owned = false, sounding = false; double fade = 0, level = 0, drift = 0, move = 0, shift = 0, sequence = 0; }; std::array<DroneVoice, kNumVoices> drones; double evolveClock = 0;
+    struct Solo { std::array<int, 16> note {}; std::array<double, 16> velocity {}; int count = 0; bool hanging = false; }; std::array<Solo, kNumVoices> solos; std::array<bool, 16> soloPedal {};
+    std::array<Sequence, kNumVoices> generated; std::array<long long, kNumVoices> generatedLap {}; std::array<double, kNumVoices> generatedKey {};
+    std::unique_ptr<TripleBuffer<MorphPair>> morphInbox = std::make_unique<TripleBuffer<MorphPair>>(); const MorphPair* morph = nullptr;
+    std::unique_ptr<ParamSnapshot> hostParams = std::make_unique<ParamSnapshot>(); ModPatch userMods; SequencePatch userSequences; EffectOrder userOrder = defaultOrder();
+    bool morphing = false; int morphSide = 0; double morphAt = 0, morphDone = -1, dip = 1; std::atomic<double> morphShown { 0 };
 
     // Sequencers and arpeggiator
     TripleBuffer<SequencePatch> seqInbox;

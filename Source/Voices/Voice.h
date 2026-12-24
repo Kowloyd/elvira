@@ -24,7 +24,10 @@ public:
     void setOversampling (int factor, const Fft* spectralFft);
 
     // fresh: reset phases. Otherwise pitch changes in place (mono, unison, same-note repeats).
-    void noteOn (int note, int channel, double velocity, bool fresh, bool overlapped, double glideFrom);
+    void noteOn (int note, int channel, double velocity, bool fresh, bool overlapped, double glideFrom, bool asDrone = false);
+    // A drone ignores the amp envelope and glide: the engine supplies pitch and level for every block.
+    void setDrone (double pitchNow, double gainNow) { dronePitch = pitchNow; droneTo = gainNow; }
+    bool isDrone() const { return drone || (pending.active && pending.drone); }
     // Fraction of a semitone for the next note, and a slide even when Glide Mode is off.
     void setNoteOptions (double offset, bool slide) { noteOffset = offset; forceSlide = slide; }
     // Reads the settings that act at note start. Call before noteOn().
@@ -46,7 +49,7 @@ public:
     bool isGated() const { return gate || (pending.active && ! pending.released); }
     int  getNote() const { return pending.active ? pending.note : note; }
     int  getChannel() const { return pending.active ? pending.channel : channel; }
-    double getLevel() const { return amp.getLevel(); }
+    double getLevel() const { return drone ? droneGain : amp.getLevel(); }
     double getPitch() const { return pitch; }
     void setPolyPressure (double p) { polyPressure = p; }
 
@@ -54,7 +57,7 @@ public:
     unsigned getStartCount() const { return startCount; }
     double getVelocity() const { return velocity; }
     double getPolyPressure() const { return polyPressure; }
-    double ampEnv() const { return active ? amp.modulation() : 0.0; }
+    double ampEnv() const { return active ? (drone ? droneGain : amp.modulation()) : 0.0; }
     double filterEnv() const { return active ? filt.modulation() : 0.0; }
     double modEnv() const { return active ? mod.modulation() : 0.0; }
     double tapNow (int i) const { return active ? last[(size_t) i] : 0.0; }   // osc A, B, C, output
@@ -62,12 +65,12 @@ public:
     std::array<double, kMaxBlock> outL {}, outR {}, oscOut {};   // oscOut: mixer signal before the filter
 
 private:
-    void begin (int note, int channel, double velocity, bool fresh, bool overlapped, double glideFrom);
+    void begin (int note, int channel, double velocity, bool fresh, bool overlapped, double glideFrom, bool asDrone);
     void updateControl (const Values&, const Wavetable*, const SharedTables*, const VoiceMod&, int n);
     void clearTaps() { if (tapsDirty) { for (auto& t : taps) t.fill (0); tapsDirty = false; } last.fill (0); }
     static VoiceEnvelope::Settings envSettings (const Values&, int first);
 
-    struct Pending { bool active = false, released = false, fresh = true; int note = 0, channel = 0; double velocity = 0, glideFrom = 0; } pending;
+    struct Pending { bool active = false, released = false, fresh = true, drone = false; int note = 0, channel = 0; double velocity = 0, glideFrom = 0; } pending;
 
     double fs = 48000, fsOs = 96000;
     int os = 2;
@@ -101,6 +104,7 @@ private:
     unsigned startCount = 0;
     double noteOffset = 0;
     bool forceSlide = false;
+    bool drone = false; double dronePitch = 36, droneGain = 0, droneTo = 0;
     double lastA = 0, lastC = 0, bLfo = 0, dcCoef = 0.999, freqC = 100;
     double exprBend = 0, exprPress = 0, exprSlide = 0, exprWheel = 0;
 };

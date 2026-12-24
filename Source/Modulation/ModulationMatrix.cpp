@@ -103,6 +103,14 @@ void ModulationMatrix::compile (const ModPatch& patch) noexcept
     }
 }
 
+void ModulationMatrix::setAmount (int slot, double value) noexcept
+{
+    auto& c = slots[(size_t) slot];
+    if (! c.active() || c.amount == value) return;
+    c.amount = value;
+    if (c.isAudioRate()) for (size_t v = 0; v < kNumVoices; ++v) for (int i = 0; i < audioCount[v]; ++i) { auto& a = audio[v][(size_t) i]; if (a.state == &audioState[v][(size_t) slot]) a.c.amount = value; }
+}
+
 bool ModulationMatrix::isBipolar (int source, size_t voice) const noexcept
 {
     if (source >= ModSrc::Lfo1 && source <= ModSrc::GLfo2) return ! lfoUnipolar[voice][(size_t) (source - ModSrc::Lfo1)];

@@ -187,9 +187,9 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     link.setTooltip ("On: every change goes to all eight voices. Off: only the selected voice changes.");
     link.setBounds (496, 60, 130, 20); addAndMakeVisible (link);
     copyAll.setBounds (500, 81, 100, 20); copyAll.onClick = [this] { proc.copyVoiceToAll (ctx.voice); }; addAndMakeVisible (copyAll);
-    toggle (VP::vOn, "Voice on", 640, 70, 90);
-    knob (VP::vLevel, "Level", zinc, 736, 55, 57, 51); knob (VP::vPan, "Pan", zinc, 793, 55, 57, 51); knob (VP::vTune, "Tune", zinc, 850, 55, 57, 51);
-    knob (VP::glide, "Glide", zinc, 922, 55, 57, 51); menu (VP::glideMode, 984, 68, 86)->setTooltip ("When glide acts: never, on every note, or only on overlapping notes");
+    toggle (VP::vOn, "Voice on", 624, 70, 86);
+    knob (VP::vLevel, "Level", zinc, 712, 55, 52, 51); knob (VP::vPan, "Pan", zinc, 764, 55, 52, 51); knob (VP::vTune, "Tune", zinc, 816, 55, 52, 51);
+    knob (VP::glide, "Glide", zinc, 868, 55, 52, 51); menu (VP::glideMode, 924, 68, 82)->setTooltip ("When glide acts: never, on every note, or only on overlapping notes");
 
     // Oscillator A
     int x = 22, y = 112;
@@ -286,9 +286,11 @@ Panel::Panel (QexProcessor& p) : proc (p), ctx { p }, keyboard (p.keyboardState,
     modPage = std::make_unique<ModPage> (ctx); addChildComponent (*modPage); modPage->setBounds (0, 110, kWidth, 630);
     seqPage = std::make_unique<SeqPage> (ctx, [this] (int v) { selectVoice (v); }); addChildComponent (*seqPage); seqPage->setBounds (0, 110, kWidth, 630);
     fxPage = std::make_unique<FxPage> (ctx); addChildComponent (*fxPage); fxPage->setBounds (0, 110, kWidth, 630);
-    const char* names[] = { "Sound", "Mod", "Seq", "Effects" };
-    for (int i = 0; i < 4; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
-    for (int i = 0; i < 4; ++i) pageButtons[i].setBounds (1074 + (i % 2) * 53, 58 + (i / 2) * 24, 51, 22);
+    voicePg = std::make_unique<VoicePage> (ctx, [this] (int v) { selectVoice (v); }); addChildComponent (*voicePg); voicePg->setBounds (0, 110, kWidth, 630);
+    performPg = std::make_unique<PerformPage> (ctx); addChildComponent (*performPg); performPg->setBounds (0, 110, kWidth, 630);
+    const char* names[] = { "Sound", "Mod", "Seq", "Effects", "Voice", "Perform" };
+    for (int i = 0; i < 6; ++i) { auto& b = pageButtons[i]; b.setButtonText (names[i]); b.onClick = [this, i] { showPage (i); }; addAndMakeVisible (b); }
+    for (int i = 0; i < 6; ++i) pageButtons[i].setBounds (1016 + (i % 3) * 54, 58 + (i / 3) * 24, 52, 22);
 
     setSize (kWidth, kHeight);
     showPage (0);
@@ -304,7 +306,7 @@ void Panel::selectVoice (int v)
 {
     ctx.voice = v;
     proc.setViewedVoice (v);
-    modPage->rebindVoice(); seqPage->rebindVoice(); fxPage->rebindVoice();
+    modPage->rebindVoice(); seqPage->rebindVoice(); fxPage->rebindVoice(); voicePg->rebindVoice(); performPg->rebindVoice();
     for (auto* c : controls) c->rebind();
     for (auto* b : voiceButtons) b->repaint();
     timerCallback();
@@ -314,9 +316,14 @@ void Panel::showPage (int p)
 {
     page = p;
     for (auto* c : soundPage) c->setVisible (p == 0);
-    modPage->setVisible (p == 1); seqPage->setVisible (p == 2); fxPage->setVisible (p == 3);
-    for (int i = 0; i < 4; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
-    if (p == 0) updateRelevance(); else if (p == 1) modPage->refresh(); else if (p == 2) seqPage->refresh(); else fxPage->refresh();
+    modPage->setVisible (p == 1); seqPage->setVisible (p == 2); fxPage->setVisible (p == 3); voicePg->setVisible (p == 4); performPg->setVisible (p == 5);
+    for (int i = 0; i < 6; ++i) pageButtons[i].setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel);
+    refreshPage();
+}
+
+void Panel::refreshPage()
+{
+    switch (page) { case 0: updateRelevance(); break; case 1: modPage->refresh(); break; case 2: seqPage->refresh(); break; case 3: fxPage->refresh(); break; case 4: voicePg->refresh(); break; default: performPg->refresh(); break; }
 }
 
 void Panel::updateLiveValues()
@@ -329,11 +336,11 @@ void Panel::updateLiveValues()
         if (qe::ModDst::isGlobal (c.dest)) g[(size_t) (c.dest - qe::ModDst::Global)] = true;
         else if (qe::ModDst::isVoice (c.dest) && ! c.isAudioRate() && (c.targetVoice == 0 || c.targetVoice == ctx.voice + 1)) v[(size_t) c.dest] = true;
     }
-    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls(), &seqPage->getControls(), &fxPage->getControls() }) for (auto* c : *set)
+    for (const auto* set : { static_cast<const juce::OwnedArray<ParamControl>*> (&controls), &modPage->getControls(), &seqPage->getControls(), &fxPage->getControls(), &voicePg->getControls(), &performPg->getControls() }) for (auto* c : *set)
         if (auto* k = dynamic_cast<Knob*> (c))
         {
             const int d = k->destination(); const bool global = qe::ModDst::isGlobal (d); const size_t i = (size_t) (global ? d - qe::ModDst::Global : d);
-            const bool on = global ? g[i] : v[i];
+            const bool on = global ? g[i] : v[i] && k->voiceIndex() == ctx.voice;
             k->setLive (on ? k->param()->convertTo0to1 (global ? live.globalView ((int) i) : live.paramView ((int) i)) : -1.0f);
         }
 }
@@ -368,8 +375,8 @@ void Panel::updateRelevance()
 void Panel::timerCallback()
 {
     for (int v = 0; v < voiceButtons.size(); ++v) voiceButtons[v]->setLevel ((float) proc.voiceMeter (v));
-    if (page == 0) { for (auto* d : displays) d->refresh(); updateRelevance(); }
-    else if (page == 1) modPage->refresh(); else if (page == 2) seqPage->refresh(); else fxPage->refresh();
+    if (page == 0) for (auto* d : displays) d->refresh();
+    refreshPage();
     updateLiveValues();
     if (shownPatch != proc.patchName) { shownPatch = proc.patchName; patches.setText (shownPatch, juce::dontSendNotification); }
     if (messageTicks > 0 && --messageTicks == 0) repaint();

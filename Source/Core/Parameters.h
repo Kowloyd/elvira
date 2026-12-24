@@ -223,10 +223,28 @@ struct ParamDef
     QE_FX_PARAMS(X, x1, "fx1", "FX 1") \
     QE_FX_PARAMS(X, x2, "fx2", "FX 2") \
     X(xRoute,    "fx_route",   "FX Routing", 0, 1, 0, 0, "", Kind::Choice, "Serial|Parallel") \
-    X(vChain,    "v_chain",    "Voice Chain", 0, 4, 0, 0, "", Kind::Choice, "Full chain|Skip analog|Skip effects|Direct|Own output")
+    X(vChain,    "v_chain",    "Voice Chain", 0, 4, 0, 0, "", Kind::Choice, "Full chain|Skip analog|Skip effects|Direct|Own output") \
+    /* Drone and voice assignment (version 0.6) */ \
+    X(drOn,      "dr_on",      "Drone Voice", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(drGate,    "dr_gate",    "Drone Gate", 0, 1, 1, 0, "", Kind::Bool, "") \
+    X(drNote,    "dr_note",    "Drone Note", 12, 96, 36, 0, "", Kind::Int, "") \
+    X(drFine,    "dr_fine",    "Drone Tuning", -100, 100, 0, 0, "ct", Kind::Float, "") \
+    X(drByHz,    "dr_byhz",    "Drone By Frequency", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(drFreq,    "dr_freq",    "Drone Frequency", 10, 2000, 65.4, 120, "Hz", Kind::Float, "") \
+    X(drLevel,   "dr_level",   "Drone Level", 0, 1, 0.8, 0, "", Kind::Float, "") \
+    X(drPan,     "dr_pan",     "Drone Pan", -1, 1, 0, 0, "", Kind::Float, "") \
+    X(drIn,      "dr_in",      "Drone Fade In", 0.01, 30, 2, 2, "s", Kind::Float, "") \
+    X(drOut,     "dr_out",     "Drone Fade Out", 0.01, 30, 3, 2, "s", Kind::Float, "") \
+    X(drDrift,   "dr_drift",   "Drone Drift", 0, 1, 0.1, 0, "", Kind::Float, "") \
+    X(drRate,    "dr_rate",    "Drone Drift Rate", 0.01, 5, 0.1, 0.2, "Hz", Kind::Float, "") \
+    X(drMove,    "dr_move",    "Drone Movement", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(drMoveRate,"dr_moverate","Drone Movement Rate", 0.01, 5, 0.1, 0.2, "Hz", Kind::Float, "") \
+    X(vMidi,     "v_midi",     "MIDI Channel", 0, 16, 0, 0, "", Kind::Choice, "Auto|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16") \
+    X(vLow,      "v_low",      "Lowest Key", 0, 127, 0, 0, "", Kind::Int, "") \
+    X(vHigh,     "v_high",     "Highest Key", 0, 127, 127, 0, "", Kind::Int, "")
 
 #define QE_GLOBAL_PARAMS(X) \
-    X(gMode,     "g_mode",      "Play Mode", 0, 2, 0, 0, "", Kind::Choice, "Poly|Mono|Unison") \
+    X(gMode,     "g_mode",      "Play Mode", 0, 7, 0, 0, "", Kind::Choice, "Poly|Mono|Unison|Drone|Independent|Layer|Split|Generative") \
     X(gPoly,     "g_poly",      "Voices", 1, 8, 8, 0, "", Kind::Int, "") \
     X(gSteal,    "g_steal",     "Voice Stealing", 0, 3, 0, 0, "", Kind::Choice, "Oldest|Quietest|Keep Lowest|Off") \
     X(gPriority, "g_priority",  "Mono Priority", 0, 2, 0, 0, "", Kind::Choice, "Last|Low|High") \
@@ -322,7 +340,33 @@ struct ParamDef
     QE_MFX(X, xChor, "mx_chor", "Master Chorus", "Rate", "Depth", "Voices", "Width", "Tone", 0.5, 0.5, 0.5, 1, 0.8) \
     QE_MFX(X, xFreeze, "mx_freeze", "Master Freeze", "Freeze", "Blur", "Tone", "Fade", "Pitch", 0, 0.3, 1, 0.4, 0.5) \
     QE_MFX(X, xGlit, "mx_glitch", "Master Glitch", "Rate", "Chance", "Crush", "Reverse", "Pitch", 0.5, 0.4, 0.2, 0.3, 0.2) \
-    QE_MFX(X, xNet, "mx_net", "Feedback Net", "Feedback", "Size", "Chaos", "Tone", "Drive", 0.6, 0.5, 0.3, 0.5, 0.4)
+    QE_MFX(X, xNet, "mx_net", "Feedback Net", "Feedback", "Size", "Chaos", "Tone", "Drive", 0.6, 0.5, 0.3, 0.5, 0.4) \
+    X(gLayers,   "g_layers",    "Layers", 2, 8, 2, 0, "", Kind::Int, "") \
+    X(drRoot,    "dr_root",     "Drone Root", 12, 72, 36, 0, "", Kind::Int, "") \
+    X(drChord,   "dr_chord",    "Drone Chord", 0, 9, 0, 0, "", Kind::Choice, "Own notes|Unison|Octaves|Fifths|Major|Minor|Suspended|Quartal|Dissonant|Harmonics") \
+    X(drKeys,    "dr_keys",     "Drone Root From Keys", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(drFreeze,  "dr_freeze",   "Drone Freeze", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(drEvolve,  "dr_evolve",   "Drone Evolution", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(chOn,      "ch_on",       "Chord On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(chType,    "ch_type",     "Chord Type", 0, 15, 6, 0, "", Kind::Choice, "Memory|Major|Minor|Sus 2|Sus 4|Major 7|Minor 7|Dominant 7|Major 9|Minor 9|Diminished|Augmented|Fifths|Fourths|Cluster|Interval stack") \
+    X(chInv,     "ch_inv",      "Chord Inversion", -4, 4, 0, 0, "", Kind::Int, "") \
+    X(chNotes,   "ch_notes",    "Chord Notes", 1, 8, 4, 0, "", Kind::Int, "") \
+    X(chInterval,"ch_interval", "Chord Interval", 1, 24, 7, 0, "st", Kind::Int, "") \
+    X(chSpread,  "ch_spread",   "Chord Spread", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(chStrum,   "ch_strum",    "Chord Strum", 0, 300, 0, 0, "ms", Kind::Float, "") \
+    X(chRandom,  "ch_random",   "Chord Randomizer", 0, 1, 0, 0, "", Kind::Float, "") \
+    X(mtSystem,  "mt_system",   "Tuning System", 0, 4, 0, 0, "", Kind::Choice, "12-TET|19-TET|24-TET|31-TET|Custom scale") \
+    X(mtMap,     "mt_map",      "Tuning Map", 0, 1, 0, 0, "", Kind::Choice, "One step per key|Nearest to key") \
+    X(mtRoot,    "mt_root",     "Tuning Root", 0, 11, 0, 0, "", Kind::Choice, "C|C#|D|D#|E|F|F#|G|G#|A|A#|B") \
+    X(gnDensity, "gn_density",  "Generative Density", 0, 1, 0.45, 0, "", Kind::Float, "") \
+    X(gnLength,  "gn_length",   "Generative Note Length", 0.05, 1, 0.8, 0, "", Kind::Float, "") \
+    X(gnMutate,  "gn_mutate",   "Generative Mutation", 0, 1, 0.3, 0, "", Kind::Float, "") \
+    X(gnRange,   "gn_range",    "Generative Range", 1, 5, 3, 0, "oct", Kind::Int, "") \
+    X(gnRoot,    "gn_root",     "Generative Root", 24, 72, 48, 0, "", Kind::Int, "") \
+    X(gnScale,   "gn_scale",    "Generative Scale", 0, 7, 4, 0, "", Kind::Choice, "Minor|Major|Dorian|Phrygian|Pentatonic|Whole tone|Octatonic|Chromatic") \
+    X(gnDiv,     "gn_div",      "Generative Division", 0, 23, 12, 0, "", Kind::Choice, QE_DIVISIONS) \
+    X(mphOn,     "mph_on",      "Morph On", 0, 1, 0, 0, "", Kind::Bool, "") \
+    X(mph,       "mph",         "Morph", 0, 1, 0, 0, "", Kind::Float, "")
 // clang-format on
 
 #define QE_ENUM(e, ...) e,

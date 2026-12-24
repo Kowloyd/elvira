@@ -59,6 +59,10 @@ void SynthEngine::reset()
         sequencers[v].setSeed (3001 + v * 97); sequencers[v].stop();
         ownerOf[v] = playingSeq[v] = seqNote[v] = seqNoteVoice[v] = -1; lastDiv[v] = lastSync[v] = -1; stepShown[v] = -1; freePos[v] = 0;
     }
+    for (auto& d : drones) d = {};
+    for (auto& x : solos) x = {};
+    for (auto& c : chordOf) c.chord.count = 0;
+    chordUses.fill (0); soloPedal.fill (false); numStrums = 0; generatedLap.fill (-999999); evolveClock = 0;
     seqActive.fill (false); seqRunning = arpWasOn = false; arp.reset(); keyIsDown.fill (false); heldKeys = keyShift = 0; numOut = 0;
 }
 
@@ -74,9 +78,9 @@ void SynthEngine::updateQuality()
 VoiceAllocator::Config SynthEngine::allocConfig() const
 {
     VoiceAllocator::Config c;
-    c.mode = (int) params.global[GP::gMode]; c.voices = (int) params.global[GP::gPoly];
+    c.mode = playMode() <= VoiceAllocator::Unison ? playMode() : (int) VoiceAllocator::Poly; c.voices = c.mode == playMode() ? (int) params.global[GP::gPoly] : kNumVoices;
     c.steal = (int) params.global[GP::gSteal]; c.priority = (int) params.global[GP::gPriority];
-    for (size_t v = 0; v < kNumVoices; ++v) c.enabled[v] = params.voice[v][VP::vOn] > 0.5 && ownerOf[v] < 0;
+    for (size_t v = 0; v < kNumVoices; ++v) c.enabled[v] = params.voice[v][VP::vOn] > 0.5 && ownerOf[v] < 0 && ! drones[v].owned;
     return c;
 }
 
@@ -93,7 +97,7 @@ void SynthEngine::apply (const VoiceAllocator::Commands& cmds, double offset)
         for (int p : { VP::glide, VP::aRand, VP::rExcite, VP::aeVel, VP::feVel, VP::meVel })   // read only at note start
             if (matrix.isModulated (c.voice, p)) start[(size_t) p] = eff[(size_t) c.voice][(size_t) p];
         v.latch (start);
-        v.setNoteOptions (offset, false);
+        v.setNoteOptions (offset + tuned (c.note), false);
         v.noteOn (c.note, c.channel, c.velocity, c.fresh, c.overlapped, c.glideFrom);
     }
 }
@@ -173,6 +177,14 @@ void SynthEngine::updateSources (int n)
     }
 }
 
+void SynthEngine::releaseKeyboard (VoiceAllocator::Commands& cmds)
+{
+    allocator.allNotesOff (cmds); arp.clearKeys(); keyIsDown.fill (false); heldKeys = 0; numStrums = 0;
+    for (auto& c : chordOf) c.chord.count = 0;
+    chordUses.fill (0); soloPedal.fill (false);
+    for (int v = 0; v < kNumVoices; ++v) { auto& s = solos[(size_t) v]; if ((s.count > 0 || s.hanging) && ! drones[(size_t) v].owned && ownerOf[(size_t) v] < 0) voices[(size_t) v].noteOff(); s = {}; }
+}
+
 void SynthEngine::handleEvent (const Event& e)
 {
     VoiceAllocator::Commands cmds;
@@ -181,7 +193,7 @@ void SynthEngine::handleEvent (const Event& e)
     {
         case Event::NoteOn:
         case Event::NoteOff:  noteFromKeyboard (e); return;
-        case Event::AllOff:   allocator.allNotesOff (cmds); arp.clearKeys(); keyIsDown.fill (false); heldKeys = 0; break;
+        case Event::AllOff:   releaseKeyboard (cmds); break;
         case Event::ClockTick:     clock.midiTick(); return;
         case Event::ClockStart:    clock.midiStart(); return;
         case Event::ClockContinue: clock.midiContinue(); return;
@@ -192,11 +204,17 @@ void SynthEngine::handleEvent (const Event& e)
         case Event::Controller:
             if (e.number == 64)
             {
+                auto pedal = [this, &e] (int ch)
+                {
+                    soloPedal[(size_t) ch] = e.value >= 0.5; if (e.value >= 0.5) return;
+                    for (int v = 0; v < kNumVoices; ++v) { const int set = (int) params.voice[(size_t) v][VP::vMidi]; auto& s = solos[(size_t) v]; if ((set == 0 ? v : set - 1) == ch && s.hanging) { s.hanging = false; if (s.count == 0 && ! drones[(size_t) v].owned) voices[(size_t) v].noteOff(); } }
+                };
+                pedal (e.channel);
                 if (cfg.mode == VoiceAllocator::Poly && params.global[GP::gMpe] > 0.5 && e.channel == 0)
                     for (int ch = 0; ch < 16; ++ch) allocator.sustain (ch, e.value >= 0.5, cfg, cmds);   // MPE master pedal
                 else allocator.sustain (e.channel, e.value >= 0.5, cfg, cmds);
             }
-            else if (e.number == 120 || e.number == 123) { allocator.allNotesOff (cmds); arp.clearKeys(); keyIsDown.fill (false); heldKeys = 0; }
+            else if (e.number == 120 || e.number == 123) releaseKeyboard (cmds);
             [[fallthrough]];
         default: midi.handle (e); break;
     }
@@ -218,16 +236,71 @@ VoiceAllocator::Config SynthEngine::arpConfig() const
 
 void SynthEngine::playNote (bool on, int note, int channel, double velocity, double offset, bool fromArp)
 {
-    VoiceAllocator::Commands cmds;
+    const int mode = playMode();
+    if (mode == 4) { independentNote (on, note, channel, velocity); return; }
     const auto cfg = fromArp ? arpConfig() : allocConfig();
-    if (on)
+    if (! on) { VoiceAllocator::Commands cmds; allocator.noteOff (note, channel, cfg, cmds); apply (cmds, offset); return; }
+
+    auto start = [&] (const VoiceAllocator::Config& c)
     {
-        std::array<VoiceAllocator::VoiceInfo, kNumVoices> info;
+        VoiceAllocator::Commands cmds; std::array<VoiceAllocator::VoiceInfo, kNumVoices> info;
         for (size_t v = 0; v < kNumVoices; ++v) info[v] = { voices[v].isActive(), voices[v].getLevel() };
-        allocator.noteOn (note, channel, velocity, cfg, info, cmds);
+        allocator.noteOn (note, channel, velocity, c, info, cmds);
+        apply (cmds, offset);
+    };
+    if (mode == 5)   // Layer: every key plays one voice from each group
+    {
+        const int layers = (int) params.global[GP::gLayers];
+        for (int l = 0; l < layers; ++l) { auto c = cfg; for (int v = 0; v < kNumVoices; ++v) c.enabled[(size_t) v] = c.enabled[(size_t) v] && v % layers == l; start (c); }
     }
-    else allocator.noteOff (note, channel, cfg, cmds);
-    apply (cmds, offset);
+    else if (mode == 6)   // Split: voices with the same key range form one zone
+    {
+        std::array<bool, kNumVoices> done {};
+        for (size_t v = 0; v < kNumVoices; ++v)
+        {
+            const double lo = params.voice[v][VP::vLow], hi = params.voice[v][VP::vHigh];
+            if (done[v] || ! cfg.enabled[v] || note < lo || note > hi) continue;
+            auto c = cfg; for (size_t w = 0; w < kNumVoices; ++w) { const bool same = params.voice[w][VP::vLow] == lo && params.voice[w][VP::vHigh] == hi; c.enabled[w] = c.enabled[w] && same; done[w] = done[w] || same; }
+            start (c);
+        }
+    }
+    else start (cfg);
+}
+
+// Starts a voice directly, outside the allocator.
+void SynthEngine::startVoice (int v, int note, int channel, double velocity, bool overlapped, double offset)
+{
+    auto& vc = voices[(size_t) v];
+    unison[(size_t) v] = { 0, 1 }; leadVoice = v;
+    auto start = params.voice[(size_t) v];
+    for (int p : { VP::glide, VP::aRand, VP::rExcite, VP::aeVel, VP::feVel, VP::meVel }) if (matrix.isModulated (v, p)) start[(size_t) p] = eff[(size_t) v][(size_t) p];
+    vc.latch (start);
+    vc.setNoteOptions (offset, false);
+    vc.noteOn (note, channel, velocity, ! vc.isActive(), overlapped, vc.getPitch());
+}
+
+// Independent mode: eight monophonic instruments, each on its own MIDI channel.
+void SynthEngine::independentNote (bool on, int note, int channel, double velocity)
+{
+    for (int v = 0; v < kNumVoices; ++v)
+    {
+        const int set = (int) params.voice[(size_t) v][VP::vMidi];
+        if ((set == 0 ? v : set - 1) != channel || params.voice[(size_t) v][VP::vOn] < 0.5 || ownerOf[(size_t) v] >= 0 || drones[(size_t) v].owned) continue;
+        auto& s = solos[(size_t) v];
+        auto remove = [&s] (int n) { bool top = false; for (int i = s.count; --i >= 0;) if (s.note[(size_t) i] == n) { top = i == s.count - 1; for (int k = i; k + 1 < s.count; ++k) { s.note[(size_t) k] = s.note[(size_t) k + 1]; s.velocity[(size_t) k] = s.velocity[(size_t) k + 1]; } --s.count; } return top; };
+        if (on)
+        {
+            const bool overlapped = s.count > 0; remove (note); if (s.count == 16) remove (s.note[0]);
+            s.note[(size_t) s.count] = note; s.velocity[(size_t) s.count++] = velocity; s.hanging = false;
+            startVoice (v, note, channel, velocity, overlapped, tuned (note));
+        }
+        else if (remove (note))
+        {
+            if (s.count > 0) startVoice (v, s.note[(size_t) s.count - 1], channel, s.velocity[(size_t) s.count - 1], true, tuned (s.note[(size_t) s.count - 1]));
+            else if (soloPedal[(size_t) channel]) s.hanging = true;
+            else voices[(size_t) v].noteOff();
+        }
+    }
 }
 
 void SynthEngine::noteFromKeyboard (const Event& e)
@@ -238,26 +311,154 @@ void SynthEngine::noteFromKeyboard (const Event& e)
     if (on) keyShift = e.number - 60;
     record (e);
 
+    // Release whatever this key started, also when Chord was switched off meanwhile.
+    auto& mine = chordOf[(size_t) e.number].chord;
+    if (mine.count > 0)
+    {
+        for (int i = 0; i < mine.count; ++i)
+        {
+            const int n = mine.note[(size_t) i]; bool waiting = false;
+            for (int k = numStrums; --k >= 0;) if (strums[(size_t) k].key == e.number && strums[(size_t) k].note == n) { strums[(size_t) k] = strums[(size_t) --numStrums]; waiting = true; }
+            if (! waiting && --chordUses[(size_t) n] <= 0) { chordUses[(size_t) n] = 0; keyIn (false, n, e.channel, 0); }
+        }
+        mine.count = 0;
+        if (! on) return;
+    }
+    if (on && params.global[GP::chOn] > 0.5)
+    {
+        ChordEngine::Settings s; const auto& p = params.global; s.type = (int) p[GP::chType]; s.inversion = (int) p[GP::chInv]; s.notes = (int) p[GP::chNotes]; s.interval = (int) p[GP::chInterval]; s.spread = effGlobal[GP::chSpread]; s.random = effGlobal[GP::chRandom];
+        mine = ChordEngine::build (e.number, s, harmony, modRng);
+        const double gap = effGlobal[GP::chStrum] * 0.001 * fs;
+        for (int i = 0; i < mine.count; ++i)
+        {
+            const int n = mine.note[(size_t) i], wait = (int) (gap * i);
+            if (wait > 0 && numStrums < (int) strums.size()) strums[(size_t) numStrums++] = { wait, n, e.channel, e.number, e.value * (1.0 - 0.05 * i) };
+            else { ++chordUses[(size_t) n]; keyIn (true, n, e.channel, e.value); }
+        }
+        return;
+    }
+    keyIn (on, e.number, e.channel, e.value);
+}
+
+// A key, or one note of a chord, on its way to the arpeggiator or the voices.
+void SynthEngine::keyIn (bool on, int note, int channel, double velocity)
+{
     if (params.global[GP::arOn] > 0.5)
     {
         const auto s = arpSettings();
-        if (! on) { arp.keyUp (e.number, s); return; }
+        if (! on) { arp.keyUp (note, s); return; }
         // Without a running transport the pattern starts with the key, not on a hidden grid.
-        if (arp.keyDown (e.number, e.channel, e.value, s) && ! (clock.isRunning() && params.global[GP::arSync] > 0.5)) { arpOrigin = clock.beats(); arpFree = 0; arp.locate (0, s); }
+        if (arp.keyDown (note, channel, velocity, s) && ! (clock.isRunning() && params.global[GP::arSync] > 0.5)) { arpOrigin = clock.beats(); arpFree = 0; arp.locate (0, s); }
         else if (clock.isRunning()) arpOrigin = 0;
         return;
     }
-    // Keys that only steer sequencers make no sound of their own.
+    // Keys that only steer sequencers or drones make no sound of their own.
     bool steering = false;
-    for (size_t v = 0; v < kNumVoices; ++v) steering |= seqActive[v] && params.voice[v][VP::sqKeys] > 0.5;
+    for (size_t v = 0; v < kNumVoices; ++v) steering |= seqActive[v] && ! isGenerative ((int) v) && params.voice[v][VP::sqKeys] > 0.5;
     if (on && steering) return;
-    playNote (on, e.number, e.channel, e.value, 0, false);
+    playNote (on, note, channel, velocity, 0, false);
+}
+
+void SynthEngine::updateHarmony()
+{
+    const auto* h = harmonyInbox.read(); if (h != nullptr) harmony = *h;
+    const auto& p = params.global; const int key = (int) p[GP::mtSystem] * 100 + (int) p[GP::mtMap] * 20 + (int) p[GP::mtRoot];
+    if (h == nullptr && key == tuningKey) return;
+    tuningKey = key; tuning.update ((int) p[GP::mtSystem], (int) p[GP::mtMap], (int) p[GP::mtRoot], harmony);
+}
+
+// Drone voices are taken out of keyboard allocation. Pitch and level are calculated here.
+void SynthEngine::updateDrones (int n)
+{
+    const auto& g = params.global; const bool all = playMode() == 3, frozen = g[GP::drFreeze] > 0.5; const double dt = n / fs; const int chord = (int) g[GP::drChord];
+    if (! frozen) evolveClock += dt;
+    int order = 0;
+    for (int v = 0; v < kNumVoices; ++v)
+    {
+        auto& d = drones[(size_t) v]; const auto& raw = params.voice[(size_t) v]; const auto& p = eff[(size_t) v]; auto& vc = voices[(size_t) v];
+        const bool want = raw[VP::vOn] > 0.5 && (all || raw[VP::drOn] > 0.5), gate = want && raw[VP::drGate] > 0.5;
+        const int index = want ? order++ : order;
+        if (want && ! d.owned) { const double melody = d.sequence; d = {}; d.sequence = melody; d.owned = true; allocator.forget (v); if (vc.isActive() && ! vc.isDrone()) vc.noteOff(); }
+        if (! d.owned) continue;
+
+        d.fade = gate ? std::min (1.0, d.fade + dt / p[VP::drIn]) : std::max (0.0, d.fade - dt / p[VP::drOut]);
+        const double to = d.fade * d.fade * (3 - 2 * d.fade) * p[VP::drLevel]; d.level += (to - d.level) * (1 - std::exp (-dt / 0.01));
+        if (! gate && d.fade <= 0 && d.level < 1e-4)
+        {
+            if (d.sounding) { vc.kill(); d.sounding = false; }
+            if (! want) { d.owned = false; d.sequence = 0; }
+            continue;
+        }
+
+        // Base pitch: own note, own frequency, or an interval above the common root
+        const int root = g[GP::drKeys] > 0.5 ? std::clamp (keyShift + 36, 0, 127) : (int) g[GP::drRoot];
+        double pitch;
+        if (chord > 0) { const int note = std::clamp (root + droneInterval (chord - 1, index), 0, 127); pitch = note + tuned (note); }
+        else if (raw[VP::drByHz] > 0.5) pitch = 69 + 12 * std::log2 (p[VP::drFreq] / effGlobal[GP::gTune]);
+        else { const int note = std::clamp ((int) raw[VP::drNote] + (g[GP::drKeys] > 0.5 ? keyShift : 0), 0, 127); pitch = note + tuned (note); }
+
+        if (! frozen) { d.drift += p[VP::drRate] * dt; d.move += p[VP::drMoveRate] * dt; }
+        auto smoothRandom = [] (double x, uint64_t salt) { const double c = std::floor (x), t = x - c; return lerp (hashRandom ((long long) c, salt), hashRandom ((long long) c + 1, salt), t * t * (3 - 2 * t)); };
+        const uint64_t salt = (uint64_t) v * 7 + 300;
+        const double drift = p[VP::drDrift] * p[VP::drDrift] * 1.5 * smoothRandom (d.drift, salt);   // up to 1.5 semitones
+        const long long stepNo = (long long) std::floor (d.move); double jump = 0;
+        if (p[VP::drMove] > 0 && hashRandom (stepNo, salt + 1) * 0.5 + 0.5 < p[VP::drMove]) { static constexpr int steps[8] = { -12, -7, -5, -2, 2, 5, 7, 12 }; jump = steps[(int) ((hashRandom (stepNo, salt + 2) * 0.5 + 0.5) * 7.999)]; }
+        const double evolve = effGlobal[GP::drEvolve] * 5.0 * smoothRandom (evolveClock / (18.0 + 3.7 * v), salt + 3);   // slow glide of up to five semitones
+        double shift = jump + d.sequence; if (shift != 0 && ! tuning.isPlain()) shift = tuning.quantize (pitch + shift) - pitch;
+        if (! d.sounding) d.shift = shift;
+        d.shift += (shift - d.shift) * (1 - std::exp (-dt / std::max (0.02, raw[VP::glide])));   // moves with the voice's glide time
+        pitch = clamp (pitch + p[VP::drFine] * 0.01 + drift + d.shift + evolve, 0.0, 135.0);
+
+        vc.setDrone (pitch, d.level);
+        if (gate && ! d.sounding)
+        {
+            auto start = raw; vc.latch (start); vc.setNoteOptions (0, false); unison[(size_t) v] = { 0, 1 };
+            vc.noteOn (std::clamp ((int) std::lround (pitch), 0, 127), 0, 0.8, true, false, -1, true); d.sounding = true;
+        }
+    }
+}
+
+void SynthEngine::updateGenerative (int v)
+{
+    const auto& p = effGlobal; const int L = Generative::lengths[v & 7];
+    const long long lap = (long long) std::floor (std::floor (sequencerPosition (v) + 1e-6) / L);
+    const double key = p[GP::gnDensity] + 3 * p[GP::gnLength] + 7 * p[GP::gnMutate] + 11 * params.global[GP::gnRange] + 101 * params.global[GP::gnRoot] + 10007 * params.global[GP::gnScale] + 1e6 * keyShift;
+    if (lap == generatedLap[(size_t) v] && std::abs (key - generatedKey[(size_t) v]) < 1e-3) return;
+    generatedLap[(size_t) v] = lap; generatedKey[(size_t) v] = key;
+    Generative::phrase (generated[(size_t) v], v, lap, p[GP::gnDensity], p[GP::gnLength], p[GP::gnMutate], (int) params.global[GP::gnRange], (int) params.global[GP::gnRoot] + keyShift, (int) params.global[GP::gnScale]);
+}
+
+// While morphing, params is a working copy between the two states. process() restores the host's values.
+void SynthEngine::updateMorph (int n)
+{
+    if (! morphing) return;
+    morphAt += (clamp (effGlobal[GP::mph], 0.0, 1.0) - morphAt) * (1 - std::exp (-n / (0.015 * fs)));
+    if (std::abs (effGlobal[GP::mph] - morphAt) < 1e-5) morphAt = effGlobal[GP::mph];
+    const int want = morphAt >= 0.5 ? 1 : 0;
+    const double step = n / (0.003 * fs);
+    dip = want != morphSide ? std::max (0.0, dip - step) : std::min (1.0, dip + step);
+    bool swapped = false;
+    if (want != morphSide && dip <= 0)
+    {
+        morphSide = want; swapped = true; const auto& s = want ? morph->b : morph->a;
+        matrix.compile (s.mods); rack.setOrder (s.order);
+    }
+    if (! swapped && std::abs (morphAt - morphDone) < 1e-6) return;
+    morphDone = morphAt;
+    MorphEngine::parameters (*morph, morphAt, morphSide, params);
+    // The louder state plays at the Volume knob, the other one keeps its distance to it.
+    const double va = morph->a.params.global[GP::gVolume], vb = morph->b.params.global[GP::gVolume];
+    params.global[GP::gVolume] = clamp (hostParams->global[GP::gVolume] + lerp (va, vb, morphAt) - std::max (va, vb), globalParams[GP::gVolume].min, globalParams[GP::gVolume].max);
+    MorphEngine::sequences (*morph, morphAt, sequences);
+    for (size_t i = 0; i < ModPatch::kSlots; ++i) matrix.setAmount ((int) i, MorphEngine::amount (*morph, morphAt, morphSide, i));
+    for (size_t k = 0; k < 4; ++k) for (size_t i = 0; i < kDrawnPoints; ++i) drawn[k][i] = (float) lerp ((double) morph->a.mods.drawn[k][i], (double) morph->b.mods.drawn[k][i], morphAt);
 }
 
 StepSequencer::Settings SynthEngine::sequencerSettings (int i) const
 {
     const auto& p = params.voice[(size_t) i]; const auto& m = eff[(size_t) i];
     StepSequencer::Settings s;
+    if (isGenerative (i)) { s.length = Generative::lengths[i & 7]; return s; }
     s.mode = (int) p[VP::sqMode]; s.length = (int) p[VP::sqLength]; s.repeat = (int) p[VP::sqRepeat]; s.pulses = (int) p[VP::sqPulses]; s.rotate = (int) p[VP::sqRotate];
     s.transpose = (int) p[VP::sqTrans] + (p[VP::sqKeys] > 0.5 ? keyShift : 0);
     s.swing = m[VP::sqSwing]; s.skip = m[VP::sqSkip]; s.variation = m[VP::sqVar]; s.gate = m[VP::sqGate];
@@ -285,10 +486,10 @@ void SynthEngine::updateOwnership()
         for (int s = 0; s < kNumVoices; ++s)
         {
             if (! seqActive[(size_t) s]) continue;
-            const int t = (int) params.voice[(size_t) s][VP::sqTarget];
+            const int t = isGenerative (s) ? 0 : (int) params.voice[(size_t) s][VP::sqTarget];
             if ((t == 0 ? s : t - 1) == v && t != 9) owner = s;
         }
-        if ((owner >= 0) != (ownerOf[(size_t) v] >= 0)) { allocator.forget (v); voices[(size_t) v].noteOff(); playingSeq[(size_t) v] = -1; }
+        if ((owner >= 0) != (ownerOf[(size_t) v] >= 0) && ! drones[(size_t) v].owned) { allocator.forget (v); voices[(size_t) v].noteOff(); playingSeq[(size_t) v] = -1; }
         ownerOf[(size_t) v] = owner;
     }
 }
@@ -310,7 +511,7 @@ void SynthEngine::sequencerNote (int seq, const StepSequencer::Hit& h)
     };
     if (! h.on) { finish (false); src[ModSrc::SeqGate] = 0; return; }
 
-    const int t = (int) params.voice[(size_t) seq][VP::sqTarget];
+    const int t = isGenerative (seq) ? 0 : (int) params.voice[(size_t) seq][VP::sqTarget];
     const int v = t == 0 ? seq : t - 1;
     const bool slide = h.glide && sounding >= 0 && where == v && t != 9;
     finish (slide);
@@ -319,13 +520,14 @@ void SynthEngine::sequencerNote (int seq, const StepSequencer::Hit& h)
     sounding = h.note;
     if (t == 9) { where = 8; playNote (true, h.note, 0, h.velocity, h.pitch, false); return; }
     where = v;
+    if (drones[(size_t) v].owned || playMode() == 3 || params.voice[(size_t) v][VP::drOn] > 0.5) { drones[(size_t) v].sequence = h.note - 60 + h.pitch; return; }   // a drone follows the melody without restarting
     if (params.voice[(size_t) v][VP::vOn] < 0.5) return;
     auto& vc = voices[(size_t) v];
     unison[(size_t) v] = { 0, 1 }; leadVoice = v; playingSeq[(size_t) v] = seq;
     auto start = params.voice[(size_t) v];
     for (int p : { VP::glide, VP::aRand, VP::rExcite, VP::aeVel, VP::feVel, VP::meVel }) if (matrix.isModulated (v, p)) start[(size_t) p] = eff[(size_t) v][(size_t) p];
     vc.latch (start);
-    vc.setNoteOptions (h.pitch, slide);
+    vc.setNoteOptions (h.pitch + tuned (h.note), slide);
     vc.noteOn (h.note, 0, h.velocity, ! vc.isActive(), slide, vc.getPitch());
 }
 
@@ -343,8 +545,8 @@ void SynthEngine::runSequencers()
     bool changed = false;
     for (size_t i = 0; i < kNumVoices; ++i)
     {
-        const bool on = run && params.voice[i][VP::sqOn] > 0.5;
-        const int div = (int) params.voice[i][VP::sqDiv], sync = (int) params.voice[i][VP::sqSync];
+        const bool generative = isGenerative ((int) i), on = run && (generative || params.voice[i][VP::sqOn] > 0.5);
+        const int div = stepDivision ((int) i) + (generative ? 100 : 0), sync = stepSynced ((int) i);
         if (on && (! seqActive[i] || jumped || ! seqRunning || div != lastDiv[i] || sync != lastSync[i]))
         {
             if (! seqActive[i] && params.voice[i][VP::sqSync] < 0.5) freePos[i] = 0;
@@ -383,8 +585,9 @@ void SynthEngine::runSequencers()
     for (int i = 0; i < kNumVoices; ++i)
     {
         if (! seqActive[(size_t) i]) continue;
+        const bool generative = isGenerative (i); if (generative) updateGenerative (i);
         const auto s = sequencerSettings (i);
-        sequencers[(size_t) i].run (sequencerPosition (i), s, sequences.seq[(size_t) i],
+        sequencers[(size_t) i].run (sequencerPosition (i), s, generative ? generated[(size_t) i] : sequences.seq[(size_t) i],
             [&] (const StepSequencer::Hit& h)
             {
                 sequencerNote (i, h);
@@ -412,6 +615,7 @@ int SynthEngine::samplesToNextStep (int limit) const
     auto wait = [&limit] (double distance, double speed) { if (speed > 0 && distance < limit * speed) limit = std::max (1, (int) std::ceil (distance / speed - 1e-6)); };
     for (int i = 0; i < kNumVoices; ++i)
         if (seqActive[(size_t) i]) wait (sequencers[(size_t) i].nextTime (sequencerSettings (i)) - sequencerPosition (i), sequencerSpeed (i));
+    for (int i = 0; i < numStrums; ++i) limit = std::min (limit, std::max (1, strums[(size_t) i].wait));
     if (arpWasOn) wait (arp.nextTime (arpSettings(), ! ((int) params.global[GP::arSeq] == 2 && seqActive[0])) - arpPosition(), arpSpeed());
     return limit;
 }
@@ -561,9 +765,22 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
 {
     const ScopedFlushDenormals noDenormals;
     updateQuality();
-    if (const auto* m = modInbox.read()) { matrix.compile (*m); drawn = m->drawn; }
-    if (const auto* q = seqInbox.read()) sequences = *q;
-    if (const auto* o = orderInbox.read()) rack.setOrder (*o);
+    bool refresh = false;
+    if (const auto* m = modInbox.read()) { userMods = *m; refresh = true; }
+    if (const auto* q = seqInbox.read()) { userSequences = *q; refresh = true; }
+    if (const auto* o = orderInbox.read()) { userOrder = *o; refresh = true; }
+    const auto* newPair = morphInbox->read(); if (newPair != nullptr) morph = newPair;
+    const bool morphNow = morph != nullptr && morph->ready && params.global[GP::mphOn] > 0.5;
+    if (morphNow) *hostParams = params;
+    if (morphNow && (! morphing || newPair != nullptr))
+    {
+        if (! morphing) morphAt = clamp (params.global[GP::mph], 0.0, 1.0);
+        morphSide = morphAt >= 0.5 ? 1 : 0; const auto& s = morphSide ? morph->b : morph->a; matrix.compile (s.mods); rack.setOrder (s.order); morphDone = -1; dip = 1;
+    }
+    else if (! morphNow && (morphing || refresh)) { matrix.compile (userMods); drawn = userMods.drawn; sequences = userSequences; rack.setOrder (userOrder); dip = 1; }
+    morphing = morphNow;
+    if (morphing) { morphDone = -1; updateMorph (0); }
+    updateHarmony();
     numOut = 0;
     clock.beginBlock ((int) params.global[GP::gClock], params.global[GP::gBpm]);
 
@@ -572,9 +789,8 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
     {
         blockPos = 0;
         arp.silence ([this] (const ArpeggiatorEngine::Out& o) { if (params.global[GP::gMidiOut] > 0.5) emit (false, o.note, o.channel, 0); });
-        arp.clearKeys();
         VoiceAllocator::Commands cmds;
-        allocator.allNotesOff (cmds);
+        releaseKeyboard (cmds);
         apply (cmds);
         arpWasOn = arpOn;
     }
@@ -586,7 +802,7 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
         blockPos = 0;
         arp.silence ([this] (const ArpeggiatorEngine::Out& o) { if (params.global[GP::gMidiOut] > 0.5) emit (false, o.note, o.channel, 0); });
         VoiceAllocator::Commands cmds;
-        allocator.allNotesOff (cmds);
+        releaseKeyboard (cmds);
         apply (cmds);
         allocator.reset(); arp.reset();
     }
@@ -598,11 +814,16 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
     while (pos < numSamples)
     {
         blockPos = pos;
+        for (int i = numStrums; --i >= 0;) if (strums[(size_t) i].wait <= 0) { const auto s = strums[(size_t) i]; strums[(size_t) i] = strums[(size_t) --numStrums]; ++chordUses[(size_t) s.note]; keyIn (true, s.note, s.channel, s.velocity); }
         while (ev < numEvents && events[ev].offset <= pos) handleEvent (events[ev++]);
         runSequencers();
         int n = std::min (Voice::kMaxBlock, numSamples - pos);
         if (ev < numEvents) n = std::min (n, events[ev].offset - pos);   // blocks split at events: sample-accurate MIDI
         n = samplesToNextStep (n);
+        for (int i = 0; i < numStrums; ++i) strums[(size_t) i].wait -= n;
+        const double dipBefore = dip;
+        updateMorph (n);
+        updateDrones (n);
 
         std::fill (left + pos, left + pos + n, 0.0);
         std::fill (right + pos, right + pos + n, 0.0);
@@ -658,9 +879,11 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
                 vc.feedbackOsc = feedback.read (FeedbackMatrix::ToOsc, (int) v, fo[0], fo[1]) ? fo[0] : nullptr;
                 const bool toFilter = feedback.read (FeedbackMatrix::ToFilter, (int) v, ff[0], ff[1]);
                 vc.feedbackFilter[0] = toFilter ? ff[0] : nullptr; vc.feedbackFilter[1] = toFilter ? ff[1] : nullptr;
-                setUnisonFor ((int) v);
+                if (drones[v].sounding) vc.setUnison (0, eff[v][VP::drPan], 1); else setUnisonFor ((int) v);
                 vc.process (eff[v], effGlobal, midi.forChannel (vc.getChannel(), params.global), voiceMod[v], voices.data(), osPos, user, shared.get(), n);
                 vc.feedbackOsc = vc.feedbackFilter[0] = vc.feedbackFilter[1] = nullptr;
+                if (morphing && (dip < 1 || dipBefore < 1))
+                    for (int i = 0; i < n; ++i) { const double g = lerp (dipBefore, dip, (i + 1.0) / n); vc.outL[(size_t) i] *= g; vc.outR[(size_t) i] *= g; }
                 meters[v].store (vc.getLevel(), std::memory_order_relaxed);
             }
             runVoiceEffects ((int) v, n);
@@ -714,6 +937,8 @@ void SynthEngine::process (double* left, double* right, int numSamples, const Ev
         pos += n;
     }
     while (ev < numEvents) handleEvent (events[ev++]);
+    morphShown.store (morphing ? morphAt : params.global[GP::mph], std::memory_order_relaxed);
+    if (morphing) params = *hostParams;
 
     for (size_t v = 0; v < kNumVoices; ++v) for (size_t i = 0; i < ModSrc::count; ++i) srcView[v][i].store ((float) sources[v][i], std::memory_order_relaxed);
     const size_t seen = (size_t) std::clamp (viewedVoice.load (std::memory_order_relaxed), 0, kNumVoices - 1);

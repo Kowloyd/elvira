@@ -3,6 +3,75 @@
 Newest phase first. The limits and "not tested" lists of older phases still apply
 unless a newer phase says otherwise.
 
+# Phase 6: drones, chords, tuning, morph, randomize and performance (version 0.6.0)
+
+24 December 2026. Built and tested on Linux x64. Windows and Linux are also built and
+tested on GitHub. macOS is still switched off at the owner's request.
+
+## Completed
+
+- **Drone generator:** any voice can be a drone beside the keyboard. Gate, note or
+  frequency, fine tuning, level, pan, fades, drift, movement; common root and nine chords,
+  root from keys, slow evolution, freeze. A sequencer moves a drone without restarting it.
+- **Play modes** Drone, Independent (one MIDI channel per voice), Layer, Split and
+  Generative join Poly, Mono and Unison
+- **Chords from one key:** 14 types, interval stack, learned chord memory, inversion,
+  spread, strum, random
+- **Tuning:** 12, 19, 24, 31 equal steps and imported Scala files; per-voice offset with Tune
+- **Morph** between two stored sounds: parameters, connections, drawn LFO shapes, sequence
+  steps, routing and effect order. The position can be automated and modulated.
+- **Randomize** with two styles, four amounts, 13 parts that can be chosen or locked, one
+  voice only, and Undo. Every candidate is played by a separate engine first; silent,
+  overloaded or unstable results are discarded.
+- **Voice page** and **Performance page**; a fifth patchbay page; six new patches
+
+## Test results
+
+| Test | Result |
+|---|---|
+| All DSP checks | 9,536 passed, 0 failed |
+| Demo rendered again without the new functions | identical to phase 2, bit for bit |
+| Equal temperaments and Scala import | exact in calculation, within 0.1 cent in the audio; seven damaged files refused |
+| Drone pitch by note, chord and frequency | within 0.1 cent |
+| Morph at both ends | same sound as the plain patch |
+| 28 morph pairs swept back and forth | bounded, no memory allocated |
+| Waveform change in the middle of a morph | no click above 3 % of the peak |
+| 40 random sounds | all audible, bounded, loudness -29 to -19 dB; 1.05 tries on average |
+| Randomize one part, 13 parts | no other part changes |
+| 64 random sessions with drones, chords, tunings and mode changes | bounded, no memory allocated, no hanging notes |
+| Panel check | chord learning, scale import, morph and randomize through the real plugin; saved and restored |
+
+## DSP decisions
+
+- Frequencies and times morph by ratio, other values linearly. Choices such as waveform
+  change once, in the middle, under a 3 ms dip.
+- The louder of the two morph sounds plays at the Volume setting; the other keeps its
+  distance to it.
+- Generative phrases are calculated from the song position. The same position therefore
+  always plays the same notes, also after a jump or a bounce.
+- Randomize follows musical limits per sound character, and is not uniform. It never
+  switches on the arpeggiator or chords, and leaves tempo and tuning alone.
+
+## Known limits
+
+- While Morph is on, the sound knobs have no effect. The sound comes from A and B.
+- Chords and their notes count in keys. In 19- or 31-step tuning with one step per key,
+  chord shapes are therefore different intervals. "Nearest to key" keeps them close.
+- Randomize takes about half a second per try here and may take a few seconds on a slow
+  computer. It runs in the background and the present sound keeps playing.
+- Randomize does not know an imported wavetable. It uses the built-in ones.
+- MIDI Learn is not built yet. It follows in phase 7.
+- The musical quality of random and generative results is checked by measurement only.
+  Nobody has listened to them in a mix.
+
+## New and modified files
+
+New: `Source/Performance/{Harmony,Morph,Generative,Randomizer}.*`,
+`Source/GUI/{VoicePage,PerformPage}.*`. Modified: `Parameters.h`, `SynthEngine.*`,
+`Voice.*`, `ModulationMatrix.*`, `StarterPatches.cpp`, `PluginProcessor.*`,
+`PluginEditor.*`, `Controls.h`, `ModPage.cpp`, `DspTests.cpp`, `PanelCheck.cpp`,
+`CMakeLists.txt`.
+
 # Phase 5: effects, routing and feedback (version 0.5.0)
 
 24 December 2026. Built and tested on Linux x64. Windows and Linux are also built and

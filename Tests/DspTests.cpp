@@ -1,6 +1,7 @@
 // Self-contained DSP tests: no JUCE, no test framework.
 // Run with no arguments for all tests, or with part of a test name to filter.
 #include "Core/SynthEngine.h"
+#include "Performance/Randomizer.h"
 #include "Presets/StarterPatches.h"
 #include <chrono>
 #include <memory>
@@ -1086,6 +1087,140 @@ static void testEffectsCpu()
     std::printf ("\n  analog chain %.1f%%; typical full patch %.1f%% in total, worst 128-sample block %.0f%%\n", analog, typical, worst); CHECK (typical < 100, "typical patch runs in real time"); (void) which;
 }
 
+//==============================================================================
+static void testTuning()
+{
+    Tuning t; HarmonyData h;
+    for (int sys = 0; sys < 4; ++sys) { static constexpr int n[] = { 12, 19, 24, 31 }; t.update (sys, Tuning::Steps, 0, h); CHECK (std::abs (t.pitch (60) - 60) < 1e-12 && std::abs (t.pitch (60 + n[sys]) - 72) < 1e-9 && std::abs (t.pitch (61) - 60 - 12.0 / n[sys]) < 1e-9 && std::abs (t.pitch (59) - 60 + 12.0 / n[sys]) < 1e-9, "%d-TET", n[sys]); }
+    t.update (Tuning::Tet19, Tuning::Nearest, 2, h); for (int k = 30; k < 100; ++k) CHECK (std::abs (t.pitch (k) - k) <= 6.0 / 19 + 1e-9, "nearest key %d: %.3f", k, t.pitch (k));
+    std::string title; const auto bad = parseScala ("! just.scl\n!\nJust intonation\n 7\n!\n 9/8\n 5/4\n 4/3 fourth\n 3/2\n 5/3\n 15/8\n 2/1\n", h, &title);
+    CHECK (bad.empty() && h.degrees == 7 && title == "Just intonation" && std::abs (h.cents[1] - 386.3137) < 1e-3 && std::abs (h.cents[6] - 1200) < 1e-9, "Scala: %s", bad.c_str());
+    t.update (Tuning::Custom, Tuning::Steps, 0, h); CHECK (std::abs (t.pitch (64) - 67.01955) < 1e-4 && std::abs (t.pitch (67) - 72) < 1e-9 && std::abs (t.pitch (53) - 48) < 1e-9, "custom scale %.4f", t.pitch (64));
+    HarmonyData c; CHECK (parseScala ("Pierce\n3\n 633.985\n 1266.0\n 1901.955\n", c).empty() && c.degrees == 3, "non-octave scale"); t.update (Tuning::Custom, Tuning::Steps, 0, c); CHECK (std::abs (t.pitch (63) - 79.01955) < 1e-6, "tritave period");
+    for (const char* s : { "", "x\n0\n", "x\n3\n100.0\n", "x\n2\nabc\n2/1\n", "x\n2\n3/0\n2/1\n", "x\n1\n0.0\n", "x\n999\n" }) { HarmonyData k; CHECK (! parseScala (s, k).empty() && k.degrees == 0, "broken file accepted"); }
+    // Through the engine, per voice offsets included.
+    SynthEngine e; sinePatch (e.params); e.params.global[GP::mtSystem] = Tuning::Tet24; e.params.setAllVoices (VP::vTune, 0.25); e.prepare (48000); const auto a = render (e, 0.8, 48000, { on (61) }); const double want = 440 * std::exp2 ((60.75 - 69) / 12); CHECK (std::abs (cents (measureHz (a.l, want, 48000, 12000), want)) < 0.1, "quarter tone sounds");
+}
+
+static void testChords()
+{
+    Rng rng; HarmonyData h; auto text = [&] (ChordEngine::Settings s, int key = 60) { std::string o; const auto c = ChordEngine::build (key, s, h, rng); for (int i = 0; i < c.count; ++i) o += std::to_string (c.note[(size_t) i]) + " "; return o; };
+    ChordEngine::Settings s; s.notes = 3; CHECK (text (s) == "60 64 67 ", "major %s", text (s).c_str()); s.type = ChordEngine::Min7; s.notes = 4; CHECK (text (s) == "60 63 67 70 ", "minor 7"); s.type = ChordEngine::Major; s.notes = 3; s.inversion = 1; CHECK (text (s) == "64 67 72 ", "first inversion %s", text (s).c_str()); s.inversion = -1; CHECK (text (s) == "55 60 64 ", "downward %s", text (s).c_str());
+    s.inversion = 0; s.type = ChordEngine::Stack; s.interval = 7; s.notes = 4; CHECK (text (s) == "60 67 74 81 ", "interval stack"); s.type = ChordEngine::Memory; h.memory = { 0, 5, 14 }; h.memoryCount = 3; s.notes = 3; CHECK (text (s) == "60 65 74 ", "memory");
+    s.random = 1; std::string first = text (s); bool varies = false; for (int i = 0; i < 20; ++i) varies |= text (s) != first; CHECK (varies, "randomizer"); s.random = 0; for (int key : { 0, 1, 126, 127 }) for (int type = 0; type < 16; ++type) { s.type = type; s.notes = 8; s.spread = 1; s.interval = 24; const auto c = ChordEngine::build (key, s, h, rng); CHECK (c.count >= 1, "edge key"); for (int i = 0; i < c.count; ++i) CHECK (c.note[(size_t) i] >= 0 && c.note[(size_t) i] < 128, "range"); }
+    // Engine: strummed on the sample, all released, shared notes kept.
+    auto e = std::make_unique<SynthEngine>(); auto& p = e->params.global; p[GP::chOn] = 1; p[GP::chType] = 1; p[GP::chNotes] = 3; p[GP::chStrum] = 100; e->params.setAllVoices (VP::aeRelease, 0.01); e->prepare (48000);
+    render (*e, 0.05, 48000, { on (60) }); CHECK (e->activeVoices() == 1, "strum 1"); render (*e, 0.1, 48000); CHECK (e->activeVoices() == 2, "strum 2"); render (*e, 0.1, 48000); CHECK (e->activeVoices() == 3, "strum 3: %d", e->activeVoices()); render (*e, 0.2, 48000, { off (60, 0) }); CHECK (e->activeVoices() == 0, "chord released");
+    render (*e, 0.01, 48000, { on (60) }); render (*e, 0.3, 48000, { off (60, 0) }); CHECK (e->activeVoices() == 0, "a waiting strum is cancelled"); p[GP::chStrum] = 0; render (*e, 0.01, 48000); render (*e, 0.1, 48000, { on (60), on (64) }); render (*e, 0.1, 48000, { off (60, 0) }); CHECK (e->activeVoices() == 3, "shared notes stay: %d", e->activeVoices()); p[GP::chOn] = 0; render (*e, 0.2, 48000, { off (64, 0) }); CHECK (e->activeVoices() == 0, "released after Chord is switched off");
+}
+
+static void testPlayModes()
+{
+    auto make = [] (int mode) { auto e = std::make_unique<SynthEngine>(); e->params.global[GP::gMode] = mode; e->params.setAllVoices (VP::aeRelease, 0.01); return e; };
+    { auto e = make (4); e->params.voice[5][VP::vMidi] = 1; e->prepare (48000); render (*e, 0.05, 48000, { on (60, 0, 48000, 1, 0), on (64, 0, 48000, 1, 1), on (50, 0, 48000, 1, 2) }); CHECK (e->voice (0).getNote() == 60 && e->voice (1).getNote() == 64 && e->voice (2).getNote() == 50 && e->voice (5).getNote() == 60 && e->activeVoices() == 4, "independent channels");
+      render (*e, 0.05, 48000, { on (67, 0, 48000, 1, 1) }); CHECK (e->voice (1).getNote() == 67, "last note"); render (*e, 0.05, 48000, { off (67, 0, 48000, 1) }); CHECK (e->voice (1).getNote() == 64 && e->voice (1).isGated(), "returns to the held note"); render (*e, 0.1, 48000, { { Event::Controller, 0, 1, 64, 1 }, off (64, 0, 48000, 1) }); CHECK (e->voice (1).isGated(), "pedal"); render (*e, 0.1, 48000, { { Event::Controller, 0, 1, 64, 0 } }); CHECK (! e->voice (1).isActive() && e->voice (0).isActive(), "pedal up"); }
+    { auto e = make (5); e->params.global[GP::gLayers] = 4; e->prepare (48000); render (*e, 0.05, 48000, { on (60), on (64) }); CHECK (e->activeVoices() == 8 && e->voice (0).getNote() == 60 && e->voice (3).getNote() == 60 && e->voice (4).getNote() == 64, "layers"); render (*e, 0.1, 48000, { off (60, 0) }); CHECK (e->activeVoices() == 4, "layer release"); }
+    { auto e = make (6); for (size_t v = 0; v < 8; ++v) { e->params.voice[v][VP::vHigh] = v < 3 ? 59 : 127; e->params.voice[v][VP::vLow] = v < 3 ? 0 : 60; } e->prepare (48000); render (*e, 0.05, 48000, { on (40), on (41), on (72), on (74), on (76) }); int low = 0, high = 0; for (int v = 0; v < 8; ++v) if (e->voice (v).isActive()) (v < 3 ? low : high) += (v < 3) == (e->voice (v).getNote() < 60); CHECK (low == 2 && high == 3, "split: %d low, %d high", low, high); render (*e, 0.1, 48000, { off (40, 0), off (72, 0) }); CHECK (e->activeVoices() == 3, "split release"); }
+    { // Generative: plays by itself, evolves, repeats for the same position, stays in its scale
+      auto e = make (7); e->params.global[GP::gMidiOut] = 2; e->params.global[GP::gnScale] = 4; e->params.global[GP::gnMutate] = 0.5; e->prepare (48000); const auto a = onsets (playHost (*e, 10, 48000, 120, 0, [] { return 480; })), b = onsets (playHost (*e, 10, 48000, 120, 0, [] { return 123; }));
+      bool scale = true, same = a.size() == b.size(); std::array<bool, 8> used {}; for (size_t i = 0; i < a.size(); ++i) { const int pc = (a[i].note - 48 + 120) % 12; scale &= pc == 0 || pc == 3 || pc == 5 || pc == 7 || pc == 10; used[(size_t) a[i].channel] = true; if (same) same = a[i].note == b[i].note && a[i].at == b[i].at; } CHECK (a.size() > 25 && scale && same && used[0] && used[7], "generative: %zu notes, in scale %d, repeatable %d", a.size(), scale, same);
+      Sequence x, y; Generative::phrase (x, 2, 0, 0.5, 0.5, 0.5, 3, 48, 0); Generative::phrase (y, 2, 1, 0.5, 0.5, 0.5, 3, 48, 0); int changed = 0; for (size_t i = 0; i < 13; ++i) changed += x.steps[i].note != y.steps[i].note || x.steps[i].gate != y.steps[i].gate; CHECK (changed > 1 && changed < 12, "mutation changes %d of 13", changed); Generative::phrase (y, 2, 1, 0.5, 0.5, 0, 3, 48, 0); changed = 0; for (size_t i = 0; i < 13; ++i) changed += x.steps[i].note != y.steps[i].note; CHECK (changed == 0, "no mutation, no change"); }
+}
+
+static void testDrones()
+{
+    // Hybrid: three drone voices sound without keys; the keyboard has the other five.
+    auto e = std::make_unique<SynthEngine>(); sinePatch (e->params); for (size_t v = 0; v < 3; ++v) { auto& p = e->params.voice[v]; p[VP::drOn] = 1; p[VP::drIn] = 0.1; p[VP::drOut] = 0.2; p[VP::drDrift] = 0; p[VP::drNote] = 45 + 12 * (double) v; } e->params.setAllVoices (VP::aeRelease, 0.01); e->prepare (48000);
+    auto a = render (*e, 1.0, 48000); CHECK (e->activeVoices() == 3 && std::abs (cents (measureHz (a.l, 110, 48000, 14400), 110)) < 0.1 && toneLevel (a.l, 14400, 24000, 440, 48000) > 0.1, "three drones");
+    std::vector<Event> keys; for (int i = 0; i < 7; ++i) keys.push_back (on (72 + i, 0.01 * i)); render (*e, 0.3, 48000, keys); CHECK (e->voice (0).getNote() == 45 && e->voice (2).getNote() == 69 && e->activeVoices() == 8, "drones are never stolen"); render (*e, 0.2, 48000, { { Event::Controller, 0, 0, 123, 0 } }); CHECK (e->activeVoices() == 3, "all notes off leaves drones: %d", e->activeVoices());
+    e->params.voice[1][VP::drGate] = 0; render (*e, 0.5, 48000); CHECK (e->activeVoices() == 2, "independent gate"); e->params.setAllVoices (VP::drOn, 0); render (*e, 0.5, 48000); CHECK (e->activeVoices() == 0, "drones off"); render (*e, 0.1, 48000, { on (60) }); CHECK (e->activeVoices() == 1, "voices return to the keyboard");
+    // Infinite sustain, whatever the amp envelope; level and pan of their own.
+    auto f = std::make_unique<SynthEngine>(); sinePatch (f->params); f->params.global[GP::gMode] = 3; f->params.setAllVoices (VP::aeSustain, 0); f->params.setAllVoices (VP::aeDecay, 0.05); f->params.setAllVoices (VP::drIn, 0.05); f->params.setAllVoices (VP::drDrift, 0); f->params.global[GP::drChord] = 3; f->params.global[GP::drRoot] = 33; f->params.voice[0][VP::drPan] = -1; f->prepare (48000); a = render (*f, 6, 48000); CHECK (f->activeVoices() == 8 && a.rms (240000) > 0.05, "infinite sustain"); CHECK (toneLevel (a.l, 240000, 40000, 55, 48000) > 0.01 && toneLevel (a.r, 240000, 40000, 55, 48000) < toneLevel (a.l, 240000, 40000, 55, 48000) * 0.35 && toneLevel (a.l, 240000, 40000, 82.407, 48000) > 0.01, "chord of fifths on the root, own pan");
+    // By frequency; drift moves the pitch, Freeze stops it; keys set the root.
+    auto g = std::make_unique<SynthEngine>(); sinePatch (g->params); auto& p = g->params.voice[0]; p[VP::drOn] = 1; p[VP::drByHz] = 1; p[VP::drFreq] = 123.4; p[VP::drIn] = 0.01; p[VP::drDrift] = 0; g->prepare (48000); a = render (*g, 0.8, 48000); CHECK (std::abs (cents (measureHz (a.l, 123.4, 48000, 12000), 123.4)) < 0.1, "drone by frequency"); p[VP::drDrift] = 1; p[VP::drRate] = 2; double lo = 999, hi = 0; for (int i = 0; i < 200; ++i) { render (*g, 0.02, 48000); lo = std::min (lo, g->voice (0).getPitch()); hi = std::max (hi, g->voice (0).getPitch()); } CHECK (hi - lo > 0.6 && hi - lo < 3.1, "drift spans %.2f semitones", hi - lo);
+    g->params.global[GP::drFreeze] = 1; render (*g, 0.1, 48000); const double held = g->voice (0).getPitch(); render (*g, 1, 48000); CHECK (std::abs (g->voice (0).getPitch() - held) < 1e-6, "freeze"); g->params.global[GP::drFreeze] = 0; p[VP::drDrift] = 0; p[VP::drByHz] = 0; p[VP::drNote] = 36; g->params.global[GP::drKeys] = 1; render (*g, 0.5, 48000, { on (65) }); CHECK (std::abs (g->voice (0).getPitch() - 41) < 0.01, "keys move the drone: %.2f", g->voice (0).getPitch());
+    // A sequencer on a drone voice moves its pitch without a new attack.
+    auto q = std::make_unique<SynthEngine>(); sinePatch (q->params); q->params.global[GP::gPlay] = 1; auto& v = q->params.voice[0]; v[VP::drOn] = 1; v[VP::drIn] = 0.02; v[VP::drDrift] = 0; v[VP::drNote] = 48; v[VP::sqOn] = 1; v[VP::sqLength] = 2; v[VP::sqDiv] = 9; v[VP::glide] = 0.02; auto s = ladder(); s.seq[0].steps[0].note = 60; s.seq[0].steps[1].note = 67; q->prepare (48000); q->setSequences (s); render (*q, 0.4, 48000); const double one = q->voice (0).getPitch(); render (*q, 0.5, 48000); CHECK (std::abs (one - 48) < 0.01 && std::abs (q->voice (0).getPitch() - 55) < 0.01 && q->voice (0).getStartCount() == 1, "sequenced drone: %.2f, %.2f", one, q->voice (0).getPitch());
+}
+
+static std::unique_ptr<MorphPair> pairOf (int a, int b) { auto m = std::make_unique<MorphPair>(); int k = 0; for (int i : { a, b }) { auto& s = k++ ? m->b : m->a; const auto& p = starterPatches()[(size_t) i]; applyPatch (p, s.params); s.mods = patchWiring (p); if (p.sequences) s.sequences = p.sequences(); } m->ready = true; return m; }
+
+static void testMorph()
+{
+    // At the ends the morph is each patch exactly; between them it lies between.
+    auto m = pairOf (11, 14); ParamSnapshot out; MorphEngine::parameters (*m, 0, 0, out); bool a = true, b = true; auto cmp = [&] (const ParamSnapshot& w) { bool same = true; for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < VP::count; ++i) same &= std::abs (out.voice[v][i] - w.voice[v][i]) < 1e-9; for (size_t i = 0; i < GP::count; ++i) if (! isSetup ((int) i)) same &= std::abs (out.global[i] - w.global[i]) < 1e-9; return same; }; a = cmp (m->a.params); MorphEngine::parameters (*m, 1, 1, out); b = cmp (m->b.params); CHECK (a && b, "ends are exact");
+    CHECK (std::abs (MorphEngine::between (voiceParams[VP::fCut], 100, 10000, 0.5) - 1000) < 1e-6 && MorphEngine::between (voiceParams[VP::aPan], -1, 1, 0.5) == 0 && MorphEngine::between (voiceParams[VP::aWave], 2, 6, 0.49) == 2 && MorphEngine::between (voiceParams[VP::aWave], 2, 6, 0.51) == 6, "between");
+    // The same sound as the plain patch at both ends.
+    for (int end : { 0, 1 }) { auto pl = std::make_unique<SynthEngine>(), mo = std::make_unique<SynthEngine>(); const auto& s = end ? m->b : m->a; pl->params = s.params; pl->params.global[GP::gVolume] = s.params.global[GP::gVolume] - std::max (m->a.params.global[GP::gVolume], m->b.params.global[GP::gVolume]); mo->params.global[GP::mphOn] = 1; mo->params.global[GP::mph] = end; pl->prepare (48000); mo->prepare (48000); pl->setModulation (s.mods); mo->setMorph (*m); const auto x = render (*pl, 1, 48000, { on (48), on (55) }), y = render (*mo, 1, 48000, { on (48), on (55) }); double d = 0; for (size_t i = 4800; i < x.l.size(); ++i) d = std::max (d, std::abs (x.l[i] - y.l[i])); CHECK (d < 0.02 && x.rms() > 0.01, "end %d differs by %.4f", end, d); }
+    // Every pair of starter patches, swept there and back: bounded, no clicks louder than the sound, no allocation.
+    const int n = (int) starterPatches().size(); long allocs = 0; Rng rng;
+    for (int i = 0; i < n; ++i)
+    {
+        auto pair = pairOf (i, (i * 7 + 3) % n); auto e = std::make_unique<SynthEngine>(); e->params.global[GP::mphOn] = 1; e->params.global[GP::gPlay] = 1; e->params.global[GP::gQuality] = 0; e->prepare (48000); e->setMorph (*pair); std::vector<double> l (256), r (256); Event ev[2] { on (48), on (55) }; double pk = 0; bool fin = true; for (int k = 0; k < 560; ++k) { e->params.global[GP::mph] = 0.5 - 0.5 * std::cos (k * 0.0225); const long before = gAllocs; e->process (l.data(), r.data(), 256, ev, k == 0 ? 2 : 0); allocs += gAllocs - before; for (size_t j = 0; j < 256; ++j) { fin &= std::isfinite (l[j] + r[j]); pk = std::max (pk, std::abs (l[j])); } } CHECK (fin && pk <= 1 && pk > 0.01, "morph %d: peak %.3f", i, pk);
+        CHECK (e->params.global[GP::mph] >= 0 && e->params.voice[0][VP::fCut] == voiceParams[VP::fCut].def, "host values are restored");
+    }
+    CHECK (allocs == 0, "%ld allocations", allocs);
+    // The change of choices in the middle is faded: a sine becomes a saw without a step.
+    auto c = std::make_unique<MorphPair>(); sinePatch (c->a.params); sinePatch (c->b.params); c->b.params.setAllVoices (VP::aWave, 1); c->ready = true; auto e = std::make_unique<SynthEngine>(); e->params.global[GP::mphOn] = 1; e->prepare (48000); e->setMorph (*c); render (*e, 0.3, 48000, { on (45) }); e->params.global[GP::mph] = 1; const auto x = render (*e, 0.3, 48000); double step = 0; for (size_t i = 1; i < x.l.size(); ++i) step = std::max (step, std::abs (x.l[i] - x.l[i - 1])); CHECK (step < 0.03 * x.peak(), "step of %.3f at the middle", step / x.peak());
+    // Morph follows a modulation source.
+    e->params.global[GP::mph] = 0; e->params.global[GP::gMacro1] = 1; e->setMorph (*c); c->a.mods = c->b.mods = wires ({ wire (ModSrc::Macro1, ModDst::Global + (int) GP::mph, 0.3) }); e->setMorph (*c); render (*e, 0.3, 48000); CHECK (std::abs (e->morphView() - 0.3) < 0.01, "macro moves the morph: %.3f", e->morphView());
+}
+
+// Random playing with drones, chords, tunings and all play modes, switched while notes sound.
+static void testPerformanceStress()
+{
+    Rng rng; long allocs = 0; int hanging = 0, silent = 0;
+    for (int run = 0; run < 64; ++run)
+    {
+        rng.seed ((uint64_t) run + 77); auto e = std::make_unique<SynthEngine>(); auto& g = e->params.global; auto pick = [&rng] (int n) { return (int) (rng.uni() * n); };
+        applyPatch (starterPatches()[(size_t) (run % (int) starterPatches().size())], e->params); g[GP::gQuality] = 0; const double fs = kRates[run % (int) std::size (kRates)]; e->prepare (fs); e->setModulation (patchWiring (starterPatches()[(size_t) (run % (int) starterPatches().size())]));
+        HarmonyData h; parseScala ("s\n5\n 240.\n 480.\n 720.\n 960.\n 2/1\n", h); e->setHarmony (h); std::vector<double> l (512), r (512); double pk = 0; bool fin = true; std::vector<Event> ev; ev.reserve (32);
+        for (int b = 0; b < 260; ++b)
+        {
+            if (b % 13 == 0)
+            {
+                if (pick (3) == 0) g[GP::gMode] = pick (8);
+                if (pick (3) == 0) g[GP::chOn] = pick (2); g[GP::chType] = pick (16); g[GP::chNotes] = 1 + pick (8); g[GP::chInv] = pick (9) - 4; g[GP::chStrum] = rng.uni() * 300; g[GP::chRandom] = rng.uni(); g[GP::chSpread] = rng.uni();
+                g[GP::mtSystem] = pick (5); g[GP::mtMap] = pick (2); g[GP::mtRoot] = pick (12); g[GP::drChord] = pick (10); g[GP::drKeys] = pick (2); g[GP::drFreeze] = pick (2); g[GP::drEvolve] = rng.uni(); g[GP::gLayers] = 2 + pick (7);
+                if (pick (4) == 0) g[GP::arOn] = pick (2);
+                g[GP::gPlay] = pick (2);
+                g[GP::gnDensity] = rng.uni(); g[GP::gnMutate] = rng.uni(); g[GP::gnDiv] = pick (24); auto& v = e->params.voice[(size_t) pick (8)]; v[VP::drOn] = pick (2); v[VP::drGate] = pick (4) > 0; v[VP::drMove] = rng.uni(); v[VP::drMoveRate] = 5; v[VP::sqOn] = pick (3) == 0; v[VP::vLow] = pick (70); v[VP::vHigh] = 50 + pick (78); v[VP::vMidi] = pick (17); v[VP::vOn] = pick (6) > 0;
+            }
+            ev.clear(); for (int k = pick (4); k > 0; --k) { const int type = pick (10); ev.push_back ({ type < 5 ? Event::NoteOn : type < 9 ? Event::NoteOff : Event::Controller, pick (512), pick (8), type == 9 ? 64 : 30 + pick (60), type == 9 ? (double) pick (2) : 0.2 + 0.8 * rng.uni() }); }
+            std::sort (ev.begin(), ev.end(), [] (auto& a, auto& c) { return a.offset < c.offset; }); const long before = gAllocs; e->process (l.data(), r.data(), 512, ev.data(), (int) ev.size()); allocs += gAllocs - before;
+            for (size_t i = 0; i < 512; ++i) { fin &= std::isfinite (l[i] + r[i]); pk = std::max ({ pk, std::abs (l[i]), std::abs (r[i]) }); }
+        }
+        CHECK (fin && pk <= 1, "run %d: peak %.3f", run, pk); silent += pk < 1e-3;
+        // Everything can be brought to silence.
+        g[GP::gPlay] = 0; g[GP::arOn] = 0; g[GP::gMode] = 0; e->params.setAllVoices (VP::drOn, 0); e->params.setAllVoices (VP::sqOn, 0); e->params.setAllVoices (VP::aeRelease, 0.02); e->params.setAllVoices (VP::drOut, 0.05); Event off[2] { { Event::Controller, 0, 0, 64, 0 }, { Event::Controller, 0, 0, 123, 0 } }; std::vector<Event> stop; for (int c = 0; c < 16; ++c) for (auto x : off) { x.channel = c; stop.push_back (x); }
+        for (int b = 0; b < 400; ++b) e->process (l.data(), r.data(), 512, stop.data(), b == 0 ? (int) stop.size() : 0); if (e->activeVoices() > 0) { ++hanging; std::printf ("  run %d: %d voices hang\n", run, e->activeVoices()); }
+    }
+    CHECK (allocs == 0, "%ld allocations", allocs); CHECK (hanging == 0, "%d runs with hanging voices", hanging); CHECK (silent == 0, "%d silent runs", silent);
+    std::printf ("  64 sessions, %ld allocations, %d hanging\n", allocs, hanging);
+}
+
+static void testRandomizer()
+{
+    // Every parameter that belongs to a sound belongs to a part, or is left alone on purpose.
+    HarmonyData h; int accepted = 0, tries = 0; double lo = 0, hi = -99; std::vector<double> cut;
+    for (int i = 0; i < 40; ++i)
+    {
+        auto s = std::make_unique<SoundState>(); RandomRequest q; q.seed = 1000 + (uint64_t) i; q.style = i % 2 ? RandomRequest::Creative : RandomRequest::Global; const auto r = randomizeSound (*s, h, q); accepted += r.changed; tries += r.attempts;
+        const auto a = auditionSound (*s, h); CHECK (r.changed && a.finite && a.rmsDb > -36 && a.rmsDb < -9 && a.peak <= 1, "seed %d: %.1f dB after %d", i, a.rmsDb, r.attempts); lo = std::min (lo, a.rmsDb); hi = std::max (hi, a.rmsDb); cut.push_back (s->params.voice[0][VP::fCut]);
+        bool ok = true; for (auto& v : s->params.voice) for (size_t k = 0; k < VP::count; ++k) ok &= v[k] >= voiceParams[k].min && v[k] <= voiceParams[k].max; for (size_t k = 0; k < GP::count; ++k) ok &= s->params.global[k] >= globalParams[k].min && s->params.global[k] <= globalParams[k].max; for (auto& w : s->mods.slots) ok &= w.source == 0 || w.active(); CHECK (ok && isValidOrder (s->order), "values in range");
+    }
+    std::sort (cut.begin(), cut.end()); CHECK (std::unique (cut.begin(), cut.end()) == cut.end(), "results differ"); std::printf ("  %d of 40 accepted, %.2f attempts on average, loudness %.1f to %.1f dB\n", accepted, tries / 40.0, lo, hi);
+    // Locked parts do not move; one voice means one voice; a small amount stays close.
+    auto base = std::make_unique<SoundState>(); applyPatch (starterPatches()[10], base->params); base->mods = patchWiring (starterPatches()[10]);
+    for (int part = 0; part < SoundPart::count; ++part)
+    {
+        auto s = std::make_unique<SoundState> (*base); RandomRequest q; q.parts = 1u << part; q.seed = 50 + (uint64_t) part; const auto r = randomizeSound (*s, h, q); bool only = true, moved = std::memcmp (&s->sequences, &base->sequences, sizeof (SequencePatch)) != 0 || s->order != base->order; for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < VP::count; ++i) if (s->params.voice[v][i] != base->params.voice[v][i]) { moved = true; only &= partOfVoiceParam ((int) i) == part; }
+        for (size_t i = 0; i < GP::count; ++i) if (s->params.global[i] != base->params.global[i]) { moved = true; only &= partOfGlobalParam ((int) i) == part || i == GP::gVolume; } bool wiresMoved = false; for (size_t i = 0; i < ModPatch::kSlots; ++i) wiresMoved |= s->mods.slots[i].source != base->mods.slots[i].source || s->mods.slots[i].dest != base->mods.slots[i].dest; CHECK (r.changed && only && (moved || wiresMoved) && wiresMoved == (part == SoundPart::Modulation), "part %s alone", soundPartNames[part]);
+    }
+    { auto s = std::make_unique<SoundState> (*base); RandomRequest q; q.voice = 3; q.seed = 9; randomizeSound (*s, h, q); bool others = true, mine = false; for (size_t v = 0; v < 8; ++v) for (size_t i = 0; i < VP::count; ++i) if (s->params.voice[v][i] != base->params.voice[v][i]) { others &= v == 3; mine |= v == 3; } CHECK (others && mine && s->params.global == base->params.global, "one voice"); }
+    { auto s = std::make_unique<SoundState> (*base); RandomRequest q; q.amount = 0.1; q.seed = 4; randomizeSound (*s, h, q); double far = 0; int num = 0; for (size_t i = 0; i < VP::count; ++i) if (voiceParams[i].kind == Kind::Float && partOfVoiceParam ((int) i) >= 0) { far += std::abs (s->params.voice[0][i] - base->params.voice[0][i]) / (voiceParams[i].max - voiceParams[i].min); ++num; } CHECK (far / num < 0.06, "amount 10%% moves %.3f on average", far / num); }
+}
+
 static void testCpu()
 {
     static const char* names[] = { "Eco", "Normal", "High", "Ultra" };
@@ -1127,7 +1262,7 @@ int main (int argc, char** argv)
         { "aliasing", testAliasing }, { "oscillator sync", testSync }, { "FM", testFm }, { "filter response", testFilterResponse }, { "filter resonance", testFilterResonance },
         { "envelope timing", testEnvelopeTiming }, { "clicks", testClicks }, { "voice allocation and stealing", testAllocation }, { "MIDI", testMidi }, { "MPE", testMpe },
         { "glide", testGlide }, { "stereo", testStereo }, { "independent voices", testIndependentVoices }, { "user wavetable", testUserWavetable },
-        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "voice effects", testVoiceEffects }, { "reverbs", testReverbs }, { "master effects", testMasterEffects }, { "routing chains", testRouting }, { "feedback matrix", testFeedbackMatrix }, { "effects stress", testEffectsStress }, { "effects load", testEffectsCpu }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
+        { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "voice effects", testVoiceEffects }, { "reverbs", testReverbs }, { "master effects", testMasterEffects }, { "routing chains", testRouting }, { "feedback matrix", testFeedbackMatrix }, { "effects stress", testEffectsStress }, { "effects load", testEffectsCpu }, { "tuning", testTuning }, { "chords", testChords }, { "play modes", testPlayModes }, { "drones", testDrones }, { "morph", testMorph }, { "performance stress", testPerformanceStress }, { "randomizer", testRandomizer }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
     // "--part 2 4" runs the second of four parts, so that a test runner can work in parallel.
     const bool parts = argc == 4 && std::strcmp (argv[1], "--part") == 0; int index = 0;
     for (auto& t : tests)

@@ -50,9 +50,12 @@ public:
         for (int m = 0; m < qe::MFx::count; ++m) { Group q { m, qe::masterFx[m].name, {}, 2 }; const int b = G (GP::xHallOn + m * qe::kMasterFxParamCount); for (int k = 0; k < 5; ++k) q.items.push_back ({ b + 1 + k, qe::masterFx[m].ctl[k].name }); q.items.push_back ({ b + 6, "Mix" }); q.items.push_back ({ b + 7, "Input" }); q.items.push_back ({ b + 8, "Output" }); all.push_back (q); }
         static const char* rows[] = { "Oscillators", "Filters", "Voice FX", "All voices", "Master", "Delays", "Granular" }; static const char* cols[] = { "> Osc", "> Filter", "> Voice FX", "> Master", "> Delays", "> Granular" };
         for (int s = 0; s < 7; ++s) { Group q { s, rows[s], {}, 3 }; for (int d = 0; d < 6; ++d) q.items.push_back ({ G (GP::fOscOsc + s * 6 + d), cols[d] }); all.push_back (q); }
-        static const char* pageNames[] = { "Voice", "Effects", "Master FX", "Feedback" };
-        for (int i = 0; i < 4; ++i) { auto* b = tabs.add (new juce::TextButton (pageNames[i])); addAndMakeVisible (b); b->setBounds (812 + i * 86, 256, 84, 22); b->onClick = [this, i] { showPage (i); }; }
-        std::array<std::array<int, 13>, 4> used {};
+        all.push_back ({ 0, "Drone", { { VP::drLevel, "Level" }, { VP::drPan, "Pan" }, { VP::drFine, "Fine" }, { VP::drFreq, "Frequency" }, { VP::drIn, "Fade in" }, { VP::drOut, "Fade out" }, { VP::drDrift, "Drift" }, { VP::drRate, "Drift rate" }, { VP::drMove, "Movement" }, { VP::drMoveRate, "Move rate" } }, 4 });
+        all.push_back ({ 2, "All drones", { { G (GP::drEvolve), "Evolution" } }, 4 }); all.push_back ({ 4, "Chord", { { G (GP::chSpread), "Spread" }, { G (GP::chStrum), "Strum" }, { G (GP::chRandom), "Random" } }, 4 });
+        all.push_back ({ 6, "Generative", { { G (GP::gnDensity), "Density" }, { G (GP::gnLength), "Length" }, { G (GP::gnMutate), "Mutation" } }, 4 }); all.push_back ({ 8, "Morph", { { G (GP::mph), "Position" } }, 4 });
+        static const char* pageNames[] = { "Voice", "Effects", "Master FX", "Feedback", "Play" };
+        for (int i = 0; i < 5; ++i) { auto* b = tabs.add (new juce::TextButton (pageNames[i])); addAndMakeVisible (b); b->setBounds (812 + i * 73, 256, 71, 22); b->onClick = [this, i] { showPage (i); }; }
+        std::array<std::array<int, 13>, 5> used {};
         for (auto& g : all)
         {
             int& row = used[(size_t) g.page][(size_t) g.col];
@@ -349,7 +352,7 @@ ModPage::ModPage (EditContext& c) : ctx (c)
     for (int i = 0; i < 4; ++i)
     {
         auto* b = tabs.add (new juce::TextButton (tabNames[i])); b->setBounds (586 + i * 76, 301, 74, 22); b->onClick = [this, i] { showLfo (i); }; addAndMakeVisible (b);
-        const bool global = i >= 2; const int first = i == 0 ? VP::l1Wave : i == 1 ? VP::l2Wave : i == 2 ? GP::gl1Wave : GP::gl2Wave;
+        const bool global = i >= 2; const int first = i == 0 ? (int) VP::l1Wave : i == 1 ? (int) VP::l2Wave : i == 2 ? (int) GP::gl1Wave : (int) GP::gl2Wave;
         const auto col = cableColour (global ? 3 : 1);
         auto add = [&] (ParamControl* pc, int k, juce::Rectangle<int> r) { controls.add (pc); addChildComponent (pc); pc->setBounds (r); lfoControls[(size_t) i].add (pc); lfoByParam[(size_t) i][(size_t) k] = pc; };
         add (new Menu (ctx, first, global), 0, { 820, 334, 124, 22 });

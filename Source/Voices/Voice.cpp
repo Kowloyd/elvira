@@ -31,7 +31,7 @@ void Voice::setOversampling (int factor, const Fft* f)
 
 void Voice::kill()
 {
-    active = gate = false; pending = {}; stealGain = 1; polyPressure = 0; lastA = lastC = 0;
+    active = gate = false; pending = {}; drone = false; droneGain = droneTo = 0; stealGain = 1; polyPressure = 0; lastA = lastC = 0;
     for (auto* e : { &amp, &filt, &mod }) e->kill();
     filter.reset(); decL.reset(); decR.reset();
     clearTaps(); slowMod.fill (0);
@@ -47,19 +47,20 @@ void Voice::latch (const Values& p)
     mod.set (envSettings (p, VP::meAttack));
 }
 
-void Voice::noteOn (int n, int ch, double vel, bool fresh, bool overlapped, double glideFrom)
+void Voice::noteOn (int n, int ch, double vel, bool fresh, bool overlapped, double glideFrom, bool asDrone)
 {
-    if (active && fresh && amp.getLevel() > 1e-3)
+    if (active && fresh && getLevel() > 1e-3)
     {
         // Stolen while sounding: fade out for 3 ms first, then start the new note.
-        pending = { true, false, true, n, ch, vel, glideFrom };
+        pending = { true, false, true, asDrone, n, ch, vel, glideFrom };
         return;
     }
-    begin (n, ch, vel, fresh || ! active, overlapped, glideFrom);
+    begin (n, ch, vel, fresh || ! active, overlapped, glideFrom, asDrone);
 }
 
-void Voice::begin (int n, int ch, double vel, bool fresh, bool overlapped, double glideFrom)
+void Voice::begin (int n, int ch, double vel, bool fresh, bool overlapped, double glideFrom, bool asDrone)
 {
+    drone = asDrone; droneGain = 0;
     note = n; channel = ch; velocity = std::pow (clamp (vel, 0.0, 1.0), 1.4);
     pending.active = false; stealGain = 1; polyPressure = 0;
     targetPitch = n + noteOffset;
@@ -149,7 +150,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
     if (pending.active && ! active)
     {
         const auto q = pending;
-        begin (q.note, q.channel, q.velocity, true, false, q.glideFrom);
+        begin (q.note, q.channel, q.velocity, true, false, q.glideFrom, q.drone);
         if (q.released) noteOff();
     }
     if (! active) { outL.fill (0); outR.fill (0); oscOut.fill (0); return; }
@@ -198,6 +199,8 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
     }
 
     double bufL[8], bufR[8];
+    const double droneStep = (dronePitch - (first ? dronePitch : pitch)) / n, droneInc = (droneTo - droneGain) / n;
+    if (drone) { glideStep = 0; if (first) pitch = dronePitch; }
     const bool audioMod = vm.audioCount > 0;
     const int tapMask = kTapSize - 1, tapDelay = kMaxBlock * os;
     std::array<double, AudioTarget::count> am {};
@@ -215,6 +218,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
         for (int k = 0; k < 3; ++k) pitchMod[k] += pitchInc[k];
 
+        if (drone) { pitch += droneStep; droneGain += droneInc; }
         if (glideStep != 0)
         {
             pitch += glideStep;
@@ -223,7 +227,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
         amp.process(); filt.process(); mod.process();
         const double me = mod.modulation(), fe = filt.modulation();
-        const double ampGain = amp.gain();
+        const double ampGain = drone ? droneGain : amp.gain();
 
         // Pitch
         const double semis = pitch + cur[VP::vTune] + uniDetune + exprBend + (meDest == 0 ? me * 24.0 : 0.0);
@@ -362,9 +366,9 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
     if (pending.active && stealGain <= 0)
     {
         const auto q = pending;
-        begin (q.note, q.channel, q.velocity, true, false, q.glideFrom);
+        begin (q.note, q.channel, q.velocity, true, false, q.glideFrom, q.drone);
         if (q.released) noteOff();
     }
-    else if (amp.finished() && ! pending.active) { active = false; gate = false; clearTaps(); }
+    else if (! drone && amp.finished() && ! pending.active) { active = false; gate = false; clearTaps(); }
 }
 } // namespace qe

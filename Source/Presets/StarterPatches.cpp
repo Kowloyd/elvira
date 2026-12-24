@@ -143,6 +143,37 @@ const std::vector<Patch>& starterPatches()
           { { "mx_tape_on", 1 }, { "mx_tape_sync", 1 }, { "mx_tape_div", 14 }, { "mx_tape_p2", 0.72 }, { "mx_tape_mix", 0.45 }, { "mx_glitch_on", 1 }, { "mx_glitch_sync", 1 }, { "mx_glitch_div", 9 }, { "mx_glitch_p2", 0.2 }, { "mx_glitch_mix", 1 }, { "mx_hall_on", 1 }, { "mx_hall_mix", 0.18 }, { "mx_hall_p2", 0.35 }, { "tb_on", 1 }, { "tb_drive", 0.3 }, { "mf_on", 1 }, { "mf_mode", 1 }, { "mf_cutoff", 45 }, { "g_volume", 5 } },
           { { { "sq_on", 1 }, { "sq_div", 12 } }, { { "sq_on", 1 }, { "sq_length", 5 }, { "sq_div", 14 }, { "v_pan", -0.4 }, { "v_level", 0.5 } }, { { "sq_on", 1 }, { "sq_length", 7 }, { "sq_div", 11 }, { "v_pan", 0.4 }, { "v_level", 0.5 } } },
           { { ModSrc::GLfo1, "f_cutoff", 0.12 }, { ModSrc::SeqMod, "mx_tape_p2", 0.2, 1, 0 } }, clockworkSequences },
+        // Phase 6: drones, play modes, chords
+        { "Three Kings",   // three drones, five voices for the keys
+          { { "a_wave", 0 }, { "a_level", 0.35 }, { "b_mode", 0 }, { "b_ratio", 3 }, { "b_amount", 0.12 }, { "c_type", 0 }, { "c_level", 0.6 }, { "c_r_decay", 4 }, { "c_r_material", 0.55 }, { "ae_attack", 0.002 }, { "ae_decay", 2.2 }, { "ae_mode", 1 }, { "ae_release", 2 }, { "dr_in", 1.2 }, { "dr_out", 4 }, { "dr_drift", 0.25 }, { "dr_rate", 0.07 } },
+          { { "mx_dark_on", 1 }, { "mx_dark_mix", 0.4 }, { "mx_tape_on", 1 }, { "mx_tape_mix", 0.22 }, { "g_volume", 3 } },
+          { { { "dr_on", 1 }, { "dr_note", 36 }, { "dr_level", 0.8 }, { "a_wave", 6 }, { "a_table", 2 }, { "a_level", 0.6 }, { "c_type", 4 }, { "c_level", 0.3 }, { "f_type", 8 }, { "f_cutoff", 420 }, { "f_reso", 0.4 }, { "f_env", 0 } }, { { "dr_on", 1 }, { "dr_note", 43 }, { "dr_level", 0.6 }, { "dr_pan", -0.6 }, { "a_wave", 2 }, { "a_level", 0.45 }, { "c_level", 0 }, { "f_type", 8 }, { "f_cutoff", 500 }, { "f_reso", 0.5 }, { "f_env", 0 } },
+            { { "dr_on", 1 }, { "dr_note", 60 }, { "dr_level", 0.45 }, { "dr_pan", 0.6 }, { "dr_move", 0.3 }, { "dr_moverate", 0.15 }, { "v_glide", 0.4 }, { "c_r_excite", 0.8 }, { "a_level", 0.2 } } },
+          { { ModSrc::Lfo1, "f_cutoff", 0.12, 1, 1 }, { ModSrc::Lfo2, "f_cutoff", 0.14, 2, 2 }, { ModSrc::GLfo1, "a_wtpos", 0.4 }, { ModSrc::NoteRandom, "v_pan", 0.3 } } },
+        { "Royal Council",   // eight separate drones on one chord
+          { { "ae_sustain", 1 }, { "a_level", 0.45 }, { "f_type", 8 }, { "f_cutoff", 1400 }, { "f_reso", 0.35 }, { "f_env", 0 }, { "dr_in", 1.5 }, { "dr_drift", 0.2 }, { "dr_rate", 0.05 }, { "l1_wave", 8 }, { "l1_rate", 0.12 }, { "l2_rate", 0.05 } },
+          { { "g_mode", 3 }, { "dr_root", 33 }, { "dr_chord", 6 }, { "dr_evolve", 0.12 }, { "mx_hall_on", 1 }, { "mx_hall_mix", 0.35 }, { "mx_hall_p2", 0.7 }, { "g_volume", 2 } },
+          { { { "a_wave", 6 }, { "a_table", 2 }, { "f_cutoff", 500 } }, { { "a_wave", 9 }, { "dr_pan", -0.5 } }, { { "a_wave", 2 }, { "f_cutoff", 700 }, { "dr_pan", 0.5 } }, { { "a_level", 0 }, { "c_type", 0 }, { "c_level", 0.7 }, { "c_r_excite", 0.8 }, { "dr_pan", -0.8 } }, { { "a_wave", 7 }, { "dr_level", 0.6 }, { "dr_pan", 0.8 } }, { { "c_type", 4 }, { "c_level", 0.5 }, { "f_cutoff", 400 } }, { { "c_type", 3 }, { "c_level", 0.6 }, { "a_level", 0.1 }, { "dr_level", 0.5 }, { "dr_pan", -0.3 } }, { { "c_type", 2 }, { "c_level", 0.6 }, { "a_level", 0 }, { "dr_level", 0.5 }, { "dr_pan", 0.3 } } },
+          { { ModSrc::Lfo1, "f_cutoff", 0.13 }, { ModSrc::Lfo2, "a_wtpos", 0.4 }, { ModSrc::Random, "dr_level", 0.25 } } },
+        { "Divided Throne",   // bass below middle C, pad above
+          { { "a_wave", 2 }, { "a_level", 0.5 }, { "b_level", 0.35 }, { "b_wave", 2 }, { "b_fine", 8 }, { "f_type", 1 }, { "f_cutoff", 1800 }, { "f_reso", 0.2 }, { "ae_attack", 0.35 }, { "ae_release", 1.6 }, { "ae_sustain", 0.9 }, { "v_low", 60 }, { "fx1_type", 2 }, { "fx1_mix", 0.45 }, { "l1_rate", 0.3 } },
+          { { "g_mode", 6 }, { "mx_hall_on", 1 }, { "mx_hall_mix", 0.25 }, { "g_volume", 0 } },
+          { { { "v_low", 0 }, { "v_high", 59 }, { "a_wave", 5 }, { "a_oct", -1 }, { "b_oct", -2 }, { "b_wave", 0 }, { "b_level", 0.5 }, { "f_type", 8 }, { "f_cutoff", 260 }, { "f_reso", 0.4 }, { "f_env", 2.5 }, { "fe_decay", 0.3 }, { "fe_sustain", 0.1 }, { "ae_attack", 0.002 }, { "ae_release", 0.15 }, { "fx1_type", 0 } }, { { "v_low", 0 }, { "v_high", 59 }, { "a_wave", 5 }, { "a_oct", -1 }, { "b_oct", -2 }, { "b_wave", 0 }, { "b_level", 0.5 }, { "f_type", 8 }, { "f_cutoff", 260 }, { "f_reso", 0.4 }, { "f_env", 2.5 }, { "fe_decay", 0.3 }, { "fe_sustain", 0.1 }, { "ae_attack", 0.002 }, { "ae_release", 0.15 }, { "fx1_type", 0 } } },
+          { { ModSrc::Lfo1, "f_cutoff", 0.05 }, { ModSrc::ModWheel, "f_cutoff", 0.25 } } },
+        { "Stacked Court",   // every key plays four different voices
+          { { "ae_release", 1.2 }, { "f_cutoff", 5000 } },
+          { { "g_mode", 5 }, { "g_layers", 4 }, { "mx_hall_on", 1 }, { "mx_hall_mix", 0.28 }, { "g_volume", 1 } },
+          { { { "a_level", 0 }, { "c_type", 0 }, { "c_level", 0.8 }, { "c_r_material", 0.8 } }, { { "a_wave", 2 }, { "a_level", 0.4 }, { "f_type", 1 }, { "f_cutoff", 900 }, { "ae_attack", 0.5 }, { "v_pan", -0.5 } }, { { "a_wave", 6 }, { "a_table", 1 }, { "a_level", 0.4 }, { "ae_attack", 0.9 }, { "v_pan", 0.5 } }, { { "a_wave", 0 }, { "a_oct", -1 }, { "a_level", 0.6 } },
+            { { "a_level", 0 }, { "c_type", 0 }, { "c_level", 0.8 }, { "c_r_material", 0.8 } }, { { "a_wave", 2 }, { "a_level", 0.4 }, { "f_type", 1 }, { "f_cutoff", 900 }, { "ae_attack", 0.5 }, { "v_pan", -0.5 } }, { { "a_wave", 6 }, { "a_table", 1 }, { "a_level", 0.4 }, { "ae_attack", 0.9 }, { "v_pan", 0.5 } }, { { "a_wave", 0 }, { "a_oct", -1 }, { "a_level", 0.6 } } },
+          { { ModSrc::Lfo1, "a_wtpos", 0.3 }, { ModSrc::Velocity, "f_cutoff", 0.12 } } },
+        { "Self-Playing Garden",   // press Play
+          { { "a_wave", 0 }, { "a_level", 0.4 }, { "b_mode", 0 }, { "b_ratio", 2 }, { "b_amount", 0.1 }, { "c_type", 0 }, { "c_level", 0.6 }, { "c_r_decay", 3 }, { "c_r_material", 0.35 }, { "ae_attack", 0.004 }, { "ae_decay", 1.5 }, { "ae_mode", 1 }, { "ae_release", 1.5 } },
+          { { "g_mode", 7 }, { "gn_density", 0.4 }, { "gn_scale", 4 }, { "gn_mutate", 0.35 }, { "mx_shim_on", 1 }, { "mx_shim_mix", 0.3 }, { "mx_mtap_on", 1 }, { "mx_mtap_mix", 0.22 }, { "mx_mtap_sync", 1 }, { "mx_mtap_div", 11 }, { "g_volume", 4 } },
+          { { { "a_wave", 6 }, { "a_table", 1 }, { "ae_attack", 0.4 }, { "ae_mode", 0 }, { "ae_sustain", 0.8 }, { "c_level", 0.2 } } }, { { ModSrc::NoteRandom, "v_pan", 0.42 }, { ModSrc::NoteRandom, "c_r_inharm", 0.25 }, { ModSrc::GLfo1, "b_amount", 0.1 } } },
+        { "One Finger Fanfare",   // strummed minor ninths from single keys
+          { { "a_wave", 2 }, { "a_level", 0.45 }, { "b_level", 0.3 }, { "b_wave", 3 }, { "b_fine", -7 }, { "f_type", 1 }, { "f_cutoff", 700 }, { "f_reso", 0.3 }, { "f_env", 3 }, { "fe_attack", 0.02 }, { "fe_decay", 0.7 }, { "fe_sustain", 0.25 }, { "ae_attack", 0.006 }, { "ae_release", 0.9 }, { "ae_sustain", 0.8 } },
+          { { "ch_on", 1 }, { "ch_type", 9 }, { "ch_notes", 5 }, { "ch_strum", 45 }, { "ch_spread", 0.3 }, { "mx_chor_on", 1 }, { "mx_chor_mix", 0.4 }, { "mx_hall_on", 1 }, { "mx_hall_mix", 0.25 }, { "g_volume", -1 } }, {},
+          { { ModSrc::Velocity, "f_env", 0.12 }, { ModSrc::NoteRandom, "v_pan", 0.25 } } },
     };
     return bank;
 }

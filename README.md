@@ -1,8 +1,8 @@
 # Queen Elmyra Expanded
 
 Eight-voice, 24-oscillator experimental synthesizer. C++20, JUCE 9, CMake.
-Version 0.5.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing) and
-5 (effects) of 10.
+Version 0.6.0: phases 1 (foundation), 2 (synthesis), 3 (modulation), 4 (sequencing),
+5 (effects) and 6 (drones, play modes, morph, randomize) of 10.
 
 - `docs/IMPLEMENTATION_PLAN.md`: architecture, risks and all ten phases
 - `docs/PHASE_REPORT.md`: what works, what was tested, what remains
@@ -69,7 +69,7 @@ ctest --test-dir build -C Release --output-on-failure --parallel 4
 
 | Test | Checks |
 |---|---|
-| `dsp_1` to `dsp_4` | The engine: about 8400 checks at all six sample rates, plus CPU load |
+| `dsp_1` to `dsp_4` | The engine: about 9500 checks at all six sample rates, plus CPU load |
 | `panel` | Every parameter has one working control; linked editing; patch files |
 | `vst3_host` | Loads the finished VST3 as a DAW does: sound, state, mono/stereo, 32/64-bit |
 
@@ -111,6 +111,20 @@ To build only the engine and its tests, without JUCE: `-DQEX_BUILD_PLUGIN=OFF`.
 - In the feedback matrix, drag a crossing up or down. Double-click for zero.
 - For separate voice outputs, enable the plugin's extra outputs in the host and set the
   voice's chain to **Own output**.
+
+### Voice page
+
+- Switch **On** under *Voice drone* to reserve that voice for a drone. It sounds without keys.
+- **Learn** stores the next chord that you play. **Import .scl** loads a Scala tuning.
+- In **Split** mode, drag the ends of the bars above the keyboard to set the zones.
+- **Generative** mode plays while the host plays or **Play** is on.
+
+### Performance page
+
+- Store one sound in **A** and one in **B**, then switch **Morph** on. **Recall** loads a side
+  for editing and switches Morph off.
+- **Everything** makes a new sound. The named buttons change only that part; **Lock** keeps it.
+- **Undo** goes back to the sound before, and forward again.
 
 ## Licensing
 

@@ -98,7 +98,7 @@ Target: 8 voices with effects under 40 % of one modern core at 48 kHz, NORMAL.
 | 3 Modulation | 2 LFOs per voice, global LFOs, random, S&H, 128+ connection matrix, cross-voice | LFO frequency and routing tests; no allocation while patching | done |
 | 4 Sequencing | 8 x 32-step sequencers, arpeggiator, clocks | Step timing within 1 sample of host position | done |
 | 5 Effects | 16 voice slots, analog-style master, 12 master effects, feedback and routing matrices, separate voice outputs | Every loop bounded at maximum settings | done |
-| 6 Expanded | Drone, chord, microtonal, morph, randomize, remaining operating modes | Random patches always bounded and audible | planned |
+| 6 Expanded | Drone, chord, microtonal, morph, randomize, remaining operating modes | Random patches always bounded and audible | done |
 | 7 Interface | Final hardware-inspired design, patchbay, wavetable editor, 75-150 % | Every control bound to a parameter; screenshots at each scale | planned |
 | 8 Presets | 300 presets, browser, banks, tags | Silence, level and similarity checks, then listening | planned |
 | 9 Optimization | Profiling, SIMD, long stress runs | CPU target met; 8-hour run without error | planned |

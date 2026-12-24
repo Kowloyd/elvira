@@ -2,9 +2,11 @@
 #include "../GUI/ModPage.h"
 #include "../GUI/SeqPage.h"
 #include "../GUI/FxPage.h"
+#include "../GUI/VoicePage.h"
+#include "../GUI/PerformPage.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
-// Working panel: Sound, Modulation, Sequencer and Effects pages. It is laid out at 1200 x 850 and scales 75-150 %.
+// Working panel: Sound, Modulation, Sequencer, Effects, Voice and Performance pages. It is laid out at 1200 x 850 and scales 75-150 %.
 class Panel final : public juce::Component, private juce::Timer
 {
 public:
@@ -13,10 +15,12 @@ public:
     ~Panel() override;
     void paint (juce::Graphics&) override;
     void resized() override;
-    void showPage (int);   // 0 sound, 1 modulation, 2 sequencer, 3 effects
+    void showPage (int);   // 0 sound, 1 modulation, 2 sequencer, 3 effects, 4 voice, 5 performance
     ModPage& modulationPage() { return *modPage; }
     FxPage& effectsPage() { return *fxPage; }
     SeqPage& sequencerPage() { return *seqPage; }
+    VoicePage& voicePage() { return *voicePg; }
+    PerformPage& performPage() { return *performPg; }
 
 private:
     struct Section { juce::Rectangle<int> area; juce::String title; juce::Colour colour; };
@@ -44,7 +48,10 @@ private:
     std::unique_ptr<ModPage> modPage;
     std::unique_ptr<SeqPage> seqPage;
     std::unique_ptr<FxPage> fxPage;
-    juce::TextButton pageButtons[4];
+    std::unique_ptr<VoicePage> voicePg;
+    std::unique_ptr<PerformPage> performPg;
+    juce::TextButton pageButtons[6];
+    void refreshPage();
     int page = 0;
     std::array<ParamControl*, qe::VP::count> voiceControls {};
     juce::OwnedArray<VoiceButton> voiceButtons;

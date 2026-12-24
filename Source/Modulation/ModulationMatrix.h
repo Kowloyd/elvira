@@ -14,6 +14,8 @@ public:
     void prepare (double sampleRate) noexcept { fs = sampleRate; reset(); }
     void reset() noexcept { for (auto& s : slewState) s.fill (0); for (auto& s : smoothBase) s.fill (0); snap.fill (true); audioState = {}; }
     void compile (const ModPatch&) noexcept;
+    // Changes one amount without recompiling, for morphing.
+    void setAmount (int slot, double value) noexcept;
     void noteStart (int voice) noexcept { snap[(size_t) voice] = true; }
 
     void processGlobal (const std::array<double, GP::count>& in, std::array<double, GP::count>& out, const SourceValues&, int leadVoice, int n) noexcept;

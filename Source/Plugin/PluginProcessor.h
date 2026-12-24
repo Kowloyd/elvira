@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Core/SynthEngine.h"
+#include "Performance/Randomizer.h"
 
 class QexProcessor final : public juce::AudioProcessor, private juce::Timer
 {
@@ -53,6 +54,32 @@ public:
     qe::EffectOrder effectOrder = qe::defaultOrder();
     void commitEffectOrder (bool tellHost = true);
     void setRecording (int sequence);   // -1 stops
+
+    // Custom scale and chord memory: edit the copy, then call commitHarmony().
+    qe::HarmonyData harmony;
+    juce::String scaleName;
+    void commitHarmony (bool tellHost = true);
+    juce::String loadScale (const juce::File&);   // Scala .scl; returns an error text, or empty
+    void learnChord (bool);                       // collects the next chord played, until all keys are up
+    bool isLearningChord() const { return learning; }
+
+    // The sound as one object: all parameters, connections, sequences and the effect order.
+    void captureSound (qe::SoundState&) const;
+    void applySound (const qe::SoundState&);      // leaves the instrument's own settings alone
+
+    // Morph between two stored sounds
+    void storeMorph (int side);                   // 0: A, 1: B
+    void recallMorph (int side);
+    bool hasMorph (int side) const { return morphStored[(size_t) side]; }
+    juce::String morphName (int side) const { return morphNames[(size_t) side]; }
+
+    // Randomize runs on its own thread and is applied when a good result was found.
+    unsigned lockedParts = 0;                     // bit per qe::SoundPart
+    void randomize (qe::RandomRequest);           // locked parts are taken out here
+    bool isRandomizing() const { return randomJob.isThreadRunning(); }
+    void undoRandomize();                         // back and forth between the last two sounds
+    bool canUndoRandomize() const { return undoSound != nullptr; }
+    juce::String randomMessage;
     const qe::SynthEngine& live() const { return engine; }
     void setViewedVoice (int v) { engine.viewedVoice = v; }
     juce::String patchName { "Init" };
@@ -72,11 +99,17 @@ private:
     void setUserFrames (std::vector<float> samples, int frameSize);
     juce::ValueTree createState();
     void applyState (const juce::ValueTree&);
-    juce::ValueTree sequencesToTree() const;
-    void sequencesFromTree (const juce::ValueTree&);
+    static juce::ValueTree sequencesToTree (const qe::SequencePatch&);
+    static qe::SequencePatch sequencesFromTree (const juce::ValueTree&);
+    static juce::ValueTree soundToTree (const qe::SoundState&, const juce::Identifier&);
+    static void soundFromTree (const juce::ValueTree&, qe::SoundState&);
+    static juce::String orderToText (const qe::EffectOrder&);
+    static qe::EffectOrder orderFromText (const juce::String&);
+    void commitMorph();
+    void pollChord();
     void timerCallback() override;
-    juce::ValueTree modsToTree() const;
-    void modsFromTree (const juce::ValueTree&);
+    static juce::ValueTree modsToTree (const qe::ModPatch&);
+    static qe::ModPatch modsFromTree (const juce::ValueTree&);
 
     qe::SynthEngine engine;
     juce::AudioProcessorValueTreeState apvts;
@@ -98,6 +131,20 @@ private:
         void handleAsyncUpdate() override { owner.setLatencySamples (value.load()); }
         QexProcessor& owner; std::atomic<int> value { 0 };
     } latencyUpdate { *this };
+
+    std::unique_ptr<qe::MorphPair> morph = std::make_unique<qe::MorphPair>();
+    std::array<bool, 2> morphStored {}; std::array<juce::String, 2> morphNames;
+    std::unique_ptr<qe::SoundState> undoSound; juce::String undoName;
+    bool learning = false; std::array<bool, 128> learned {};
+
+    struct RandomJob final : juce::Thread, juce::AsyncUpdater
+    {
+        explicit RandomJob (QexProcessor& p) : juce::Thread ("Randomize"), owner (p) {}
+        void run() override { result = qe::randomizeSound (*sound, harmony, request, &stop); if (! stop) triggerAsyncUpdate(); }
+        void handleAsyncUpdate() override { owner.randomizeFinished(); }
+        QexProcessor& owner; std::unique_ptr<qe::SoundState> sound; qe::HarmonyData harmony; qe::RandomRequest request; qe::RandomResult result; std::atomic<bool> stop { false };
+    } randomJob { *this };
+    void randomizeFinished();
 
     // The table in use, plus replaced ones kept until the audio thread has moved on.
     struct Retired { std::shared_ptr<qe::Wavetable> table; unsigned atBlock; };
