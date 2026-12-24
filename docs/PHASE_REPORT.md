@@ -3,6 +3,63 @@
 Newest phase first. The limits and "not tested" lists of older phases still apply
 unless a newer phase says otherwise.
 
+# Phase 9: optimization and endurance (version 0.9.0)
+
+24 December 2026. Developed and tested on Linux x64; the automatic build is Windows only.
+The plugin is for the owner's personal use.
+
+## Completed
+
+- **Faster engine.** Left and right are calculated together (SSE2), settings that stand
+  still are not recalculated, oscillators that nobody hears only keep their phase, and
+  slow library functions were replaced in the sample loops.
+- **Preset changes without gaps.** Clearing the memory of all delays and reverbs used to
+  take longer than a short audio block. It now costs nothing.
+- **Less drawing.** Pages redraw only what has changed.
+- **Endurance test** `qex_soak`: random keys, presets, knobs, cables, sequences, scales,
+  tables, morphs and block sizes from two threads. `qex_presets speed` measures the load.
+
+## Test results
+
+| Test | Result |
+|---|---|
+| All DSP checks | 9,590 passed, 0 failed |
+| Engine time for 50 presets, same machine | 2.64 s before, 1.87 s after (best of five): 29 % less |
+| Load on GitHub's Windows machine, 43 presets, eight notes, Normal | 12.8 % of a core on average, 27.6 % at most |
+| Slowest 128-sample block at a preset change | 4.3 ms before, 2.5 ms after, of 2.7 ms available on the slow test machine |
+| Window with the Modulation page open | 66 % of a core before, 5 % after |
+| Voice and Sequencer pages | 32 and 19 % before, 1 % after |
+| Endurance | two runs of four hours of audio each: 3.2 million blocks, 161,000 changes, no invalid sample, no hanging note, memory constant at 96 MB |
+| Two threads under ThreadSanitizer | no data race |
+| Sound, 50 presets compared with version 0.8.0 | 44 differ by less than -119 dB; six with a pitch shifter differ, see below |
+
+## Decisions
+
+- The first round of changes gave exactly the same output, bit for bit, in all 50 presets.
+  The fast sine, exponential and saturation came after that; they are within 1e-9.
+- The pitch shifter looks for its splice point on a coarser grid first. It splices at other
+  moments than before, so Shimmer, Octaver, Harmonizer, Microshift and Pitch Shifter are not
+  the same sample by sample. Their pitch checks still pass.
+- AVX2 would save roughly another tenth but would stop the plugin from loading on older
+  processors. It is not used.
+- Voices stay on one thread. Spreading them over several would endanger short block sizes.
+
+## Known limits
+
+- Starting many voices with the spectral oscillator at once is the most expensive moment. At
+  128 samples it can fill a block on a slow computer. Use 256 samples or Eco there.
+- Single blocks in the endurance test took up to seven times their length. The test machine was
+  shared and busy, and the settings were random, so the cause of each cannot be told apart.
+- "Hours" in the endurance test are hours of audio, calculated faster than real time.
+- Not tested: a real DAW, and hours of use with the window open.
+
+## New and modified files
+
+New: `Source/Core/Simd.h`, `Tools/Soak.cpp`. Modified: `Math.h`, `Decimator.h`,
+`VoiceFilter.h`, `Voice.*`, all oscillators, `Reverb.h`, `DspBlocks.h`, `EffectUnit.*`,
+`MasterEffects.*`, `AnalogChain.h`, `Shapers.h`, `ModulationMatrix.*`, the pages,
+`DspTests.cpp`, `PresetCheck.cpp`, `PanelCheck.cpp`, `CMakeLists.txt`, `build.yml`.
+
 # Phase 8: presets and browser (version 0.8.0)
 
 24 December 2026. Developed and tested on Linux x64; the automatic build is Windows only.
