@@ -41,10 +41,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-### All systems at once
+### Automatic builds
 
 Push the project to GitHub. `.github/workflows/build.yml` builds and tests it on
-macOS, Windows and Linux. Download the results from the run's "Artifacts" section.
+Windows and Linux. macOS is switched off for now; one line in that file turns it on.
+Download the results from the run's "Artifacts" section.
 
 ## Install
 
