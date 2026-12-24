@@ -24,7 +24,7 @@ void MasterEffect::clear() noexcept
     if (kind <= MFx::Dark) reverb.clear(); else delay.clear();
     if (kind == MFx::SpecDelay || kind == MFx::SpecFreeze) stft.reset (kind * 37);
     if (kind == MFx::SpecFreeze) hold.reset();
-    std::fill (specL.begin(), specL.end(), std::complex<float>()); std::fill (specR.begin(), specR.end(), std::complex<float>()); specPos = 0;
+    specPos = specAge = 0;   // older frames count as silent
     for (size_t i = 0; i < 8; ++i) lfo[i] = (double) i / 8;
     for (auto& f : filt) f.z = 0;
     for (auto& s : shifter) s.reset();
@@ -37,7 +37,7 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
     const auto& def = masterFx[kind]; double v[5]; const double pc = fresh ? 1.0 : 1.0 - std::exp (-n / (0.02 * fs));
     for (size_t i = 0; i < 5; ++i) { smooth[i] += (p[i] - smooth[i]) * pc; v[i] = def.ctl[i].value (def.ctl[i].unit == FxCtl::Count || def.ctl[i].unit == FxCtl::Semis ? p[i] : smooth[i]); }
     fresh = false;
-    auto sine = [] (double x) noexcept { return std::sin (kTwoPi * x); };
+    auto sine = [] (double x) noexcept { return fastSin (x); };
     auto spin = [] (double& x, double inc) noexcept { x = wrap01 (x + inc); };
     const double target = clamp (tm.sync ? tm.divisionSeconds * fs : v[0] * 0.001 * fs, 1.0, 2.0 * fs), slew = 1.0 - std::exp (-1.0 / (0.08 * fs));
     auto glide = [&] (double to) noexcept { if (time <= 0) time = to; return time += (to - time) * slew; };
@@ -54,7 +54,7 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
             for (int i = 0; i < n; ++i)
             {
                 const double d = glide (to); double a = 0, b = 0;
-                for (int k = 0; k < taps; ++k) { const double pan = 0.5 + 0.5 * v[3] * ((k & 1) ? 1 : -1) * (0.4 + 0.6 * (k + 1) / taps), x = 0.5 * (delay.read (0, d * (k + 1)) + delay.read (1, d * (k + 1))) * g * (1.0 - 0.07 * k); a += x * std::cos (pan * kPi / 2) * 1.41; b += x * std::sin (pan * kPi / 2) * 1.41; }
+                for (int k = 0; k < taps; ++k) { const double pan = 0.5 + 0.5 * v[3] * ((k & 1) ? 1 : -1) * (0.4 + 0.6 * (k + 1) / taps), x = 0.5 * (delay.read (0, d * (k + 1)) + delay.read (1, d * (k + 1))) * g * (1.0 - 0.07 * k); a += x * fastCos (pan * 0.25) * 1.41; b += x * fastSin (pan * 0.25) * 1.41; }
                 delay.write (l[i] + softSat (filt[2].lp (delay.read (0, d * taps), tc) * fb), r[i] + softSat (filt[3].lp (delay.read (1, d * taps), tc) * fb)); l[i] = filt[0].lp (a, tc); r[i] = filt[1].lp (b, tc);
             }
             break;
@@ -62,12 +62,13 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
         case MFx::TapeEcho:
         {
             const double lc = OnePole::coef (lerp (1200.0, 9000.0, v[4]), fs), hc = OnePole::coef (80, fs), drive = 1 + 5 * v[3] * v[3], fb = v[1] * 1.08;
+            const double makeUp = 1.0 / std::pow (drive, 0.8);
             for (int i = 0; i < n; ++i)
             {
                 spin (lfo[0], 0.61 / fs); spin (lfo[1], 6.7 / fs); env += (rng.bi() - env) * 0.0002;
                 const double d = glide (target) + v[2] * (0.0024 * (1 + sine (lfo[0])) + 0.00035 * (1 + sine (lfo[1])) + env * 0.004 + 0.003) * fs;
                 const double a = filt[0].lp (filt[2].hp (delay.read (0, d), hc), lc), b = filt[1].lp (filt[3].hp (delay.read (1, d + 0.0011 * fs), hc), lc);
-                auto tape = [&] (double x) { return std::tanh (x * drive) / std::pow (drive, 0.8); };
+                auto tape = [&] (double x) { return exactTanh (x * drive) * makeUp; };
                 delay.write (tape (l[i] + a * fb * 0.92 + b * fb * 0.08), tape (r[i] + b * fb * 0.92 + a * fb * 0.08)); l[i] = a; r[i] = b;
             }
             break;
@@ -84,11 +85,11 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
                     const double x = std::log2 (1.0 + k) / std::log2 ((double) B);
                     const int d = (int) clamp (frames * std::exp2 (v[2] * 2.0 * (x - 0.5)) * (1 + v[3] * 0.8 * binRandom[(size_t) k]) + 0.5, 1.0, specFrames - 2.0);
                     const size_t w = (size_t) (specPos * B + k), q = (size_t) (((specPos - d + specFrames) % specFrames) * B + k);
-                    const std::complex<double> a (specL[q]), b (specR[q]); const double tone = v[4] >= 0.999 ? 1.0 : 1.0 / (1.0 + std::pow (k / (B * (0.02 + v[4] * v[4])), 2.0)), fb = v[1] * 0.93 * tone;
+                    const bool there = d <= specAge; const std::complex<double> a = there ? std::complex<double> (specL[q]) : std::complex<double>(), b = there ? std::complex<double> (specR[q]) : std::complex<double>(); const double tone = v[4] >= 0.999 ? 1.0 : 1.0 / (1.0 + std::pow (k / (B * (0.02 + v[4] * v[4])), 2.0)), fb = v[1] * 0.93 * tone;
                     specL[w] = std::complex<float> (stft.left[(size_t) k] + b * fb); specR[w] = std::complex<float> (stft.right[(size_t) k] + a * fb);   // crosses sides on every repeat
                     stft.left[(size_t) k] = a; stft.right[(size_t) k] = b;
                 }
-                specPos = (specPos + 1) % specFrames;
+                specPos = (specPos + 1) % specFrames; specAge = std::min (specAge + 1, specFrames);
             });
             break;
         }
@@ -133,7 +134,7 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
                 for (int k = 0; k < voices; ++k)
                 {
                     const double o = (double) k / voices, d = (0.008 + 0.0035 * k + 0.006 * v[1] * (1 + sine (lfo[0] + o))) * fs, x = delay.read (k & 1, d), pan = 0.5 + 0.5 * v[3] * (voices > 1 ? 2.0 * k / (voices - 1) - 1 : 0);
-                    a += x * std::cos (pan * kPi / 2); b += x * std::sin (pan * kPi / 2);
+                    a += x * fastCos (pan * 0.25); b += x * fastSin (pan * 0.25);
                 }
                 l[i] = filt[0].lp (a * g, tc); r[i] = filt[1].lp (b * g, tc);
             }
@@ -151,7 +152,7 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
             for (int i = 0; i < n; ++i)
             {
                 delay.write (l[i], r[i]); long long c;
-                if (tm.sync) c = (long long) std::floor ((tm.beats + i * tm.divisionBeats / (tm.divisionSeconds * fs)) / tm.divisionBeats); else { cyclePos += hz / fs; c = (long long) std::floor (cyclePos); }
+                if (tm.sync) c = (long long) fastFloor ((tm.beats + i * tm.divisionBeats / (tm.divisionSeconds * fs)) / tm.divisionBeats); else { cyclePos += hz / fs; c = (long long) fastFloor (cyclePos); }
                 if (c != lastCycle)
                 {
                     lastCycle = c; sliceOn = rng.uni() < v[1]; sliceReverse = rng.uni() < v[3]; sliceAge = 0; holdPhase = 0;
@@ -163,7 +164,7 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
                 {
                     const int k = sliceAge++ % sliceLen; const double q = slicePos + (sliceReverse ? sliceLen - 1 - k : k) * sliceRatio, e = clamp (std::min (k, sliceLen - k) / std::min (0.002 * fs, sliceLen * 0.25), 0.0, 1.0);
                     a = delay.at (0, q) * e; b = delay.at (1, q) * e;
-                    if (v[2] > 0) { holdPhase += std::pow (0.05, v[2]); if (holdPhase >= 1) { holdPhase -= 1; held[0] = std::round (a * 12) / 12; held[1] = std::round (b * 12) / 12; } a = lerp (a, held[0], v[2]); b = lerp (b, held[1], v[2]); }
+                    if (v[2] > 0) { holdPhase += std::pow (0.05, v[2]); if (holdPhase >= 1) { holdPhase -= 1; held[0] = fastRound (a * 12) / 12; held[1] = fastRound (b * 12) / 12; } a = lerp (a, held[0], v[2]); b = lerp (b, held[1], v[2]); }
                 }
                 env += ((sliceOn ? 1.0 : 0.0) - env) * (1 - std::exp (-1 / (0.0015 * fs))); l[i] = lerp (l[i], a, env); r[i] = lerp (r[i], b, env);
             }
@@ -176,9 +177,9 @@ void MasterEffect::processWet (const double* p, const FxTime& tm, double* l, dou
             {
                 double x[4];
                 for (int k = 0; k < 4; ++k) { spin (lfo[(size_t) k], (0.05 + 0.31 * k * v[2]) / fs); x[k] = filt[(size_t) k].lp (delay.read (k & 1, ms[k] * 0.001 * fs * sz * (1 + 0.3 * v[2] * sine (lfo[(size_t) k])) + 2), tc); }
-                spin (lfo[4], (0.02 + 1.5 * v[2] * v[2]) / fs); const double c = std::cos (kTwoPi * lfo[4]), s = std::sin (kTwoPi * lfo[4]);
+                spin (lfo[4], (0.02 + 1.5 * v[2] * v[2]) / fs); const double c = fastCos (lfo[4]), s = fastSin (lfo[4]);
                 const double a = x[0] * c - x[1] * s + x[2] * s * 0.7, b = x[1] * c + x[0] * s - x[3] * c * 0.7;
-                auto sh = [&] (double q) { return lerp (std::tanh (q * g), std::sin (clamp (q * g, -20.0, 20.0)), v[2]) * 0.9; };
+                auto sh = [&] (double q) { return lerp (exactTanh (q * g), fastSin (clamp (q * g, -20.0, 20.0) / kTwoPi), v[2]) * 0.9; };
                 delay.write (filt[8].hp (sh (l[i] + a * fb), hc), filt[9].hp (sh (r[i] + b * fb), hc)); l[i] = 0.6 * (x[0] + x[2]); r[i] = 0.6 * (x[1] + x[3]);
             }
         }

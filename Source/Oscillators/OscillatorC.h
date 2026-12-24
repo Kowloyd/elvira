@@ -126,7 +126,7 @@ private:
                 return 1.2 * brown;
             case 3:  // Digital: 3-bit random steps at 16 x pitch
                 holdPh += std::min (inc * 16.0, 1.0);
-                if (holdPh >= 1.0) { holdPh -= std::floor (holdPh); held = std::floor (rng.uni() * 8.0) / 3.5 - 1.0; }
+                if (holdPh >= 1.0) { holdPh -= fastFloor (holdPh); held = fastFloor (rng.uni() * 8.0) / 3.5 - 1.0; }
                 return 0.8 * held;
             case 4:  // Metallic: six inharmonic squares, high-passed
             {

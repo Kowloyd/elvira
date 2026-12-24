@@ -206,7 +206,8 @@ void SeqPage::rebindVoice()
 void SeqPage::refresh()
 {
     seenVersion = ctx.proc.seqVersion;
-    overview->repaint(); editor->repaint();
+    watch << ctx.proc.seqVersion << ctx.voice << lane; for (int v = 0; v < qe::kNumVoices; ++v) { watch << ctx.proc.live().stepView (v); for (int p : { VP::sqOn, VP::sqLength, VP::sqMode, VP::sqPulses, VP::sqRotate, VP::sqTarget, VP::vOn }) watch << intValue (p, v); }
+    if (watch.changed()) { overview->repaint(); editor->repaint(); }
     const int mode = intValue (VP::sqMode, ctx.voice); const bool sync = intValue (VP::sqSync, ctx.voice) > 0;
     byParam[VP::sqPulses]->setRelevant (mode >= qe::StepSequencer::Euclidean); byParam[VP::sqRotate]->setRelevant (mode == qe::StepSequencer::Euclidean);
     byParam[VP::sqRate]->setRelevant (! sync); byParam[VP::sqDiv]->setRelevant (sync);

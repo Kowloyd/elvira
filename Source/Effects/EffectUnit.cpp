@@ -14,16 +14,21 @@ void EffectUnit::prepare (double sampleRate, int index)
     reset();
 }
 
-void EffectUnit::reset() noexcept { active = Fx::Off; fade = 0; clearState(); }
+void EffectUnit::reset() noexcept { active = Fx::Off; fade = 0; clearState (Fx::SpecFreeze); }
 
-void EffectUnit::clearState() noexcept
+void EffectUnit::clearState (int next) noexcept
 {
     delay.clear(); lfo = { 0.0, 0.33, 0.67, 0.1 }; for (auto& f : filt) f.z = 0;
     time[0] = time[1] = 0; env = fbL = fbR = 0; for (auto& a : ap) a.fill (0);
-    for (int c = 0; c < 2; ++c) { os[c].reset(); shifter[c].reset(); held[c] = 0; subPhase[c] = 0; std::fill (binSmooth[c].begin(), binSmooth[c].end(), 0.0); }
+    for (int c = 0; c < 2; ++c) { os[c].reset(); shifter[c].reset(); held[c] = 0; subPhase[c] = 0; }
     for (int i = 0; i < 4; ++i) { heads[i].reset(); heads[i].phase = 0.1 + 0.25 * i; }
-    stft.reset (id * stft.hopSize() / 16);   // staggered, so sixteen slots never transform together
-    hold.reset(); holdPhase = 0; slicePos = 0; sliceLen = sliceAge = repeatsLeft = 0; sliceOn = false; lastCycle = -1; cyclePos = 0;
+    if (next == Fx::SpecFreeze || next == Fx::SpecProcess)   // the others do not touch this memory
+    {
+        for (auto& b : binSmooth) std::fill (b.begin(), b.end(), 0.0);
+        stft.reset (id * stft.hopSize() / 16);   // staggered, so sixteen slots never transform together
+        hold.reset();
+    }
+    holdPhase = 0; slicePos = 0; sliceLen = sliceAge = repeatsLeft = 0; sliceOn = false; lastCycle = -1; cyclePos = 0;
     for (auto& g : grains) g.on = false;
     grainWait = 0; fresh = true;
 }
@@ -31,7 +36,7 @@ void EffectUnit::clearState() noexcept
 void EffectUnit::process (const FxSettings& s, double* l, double* r, int n) noexcept
 {
     if (isIdle (s)) return;
-    if (active == Fx::Off && s.type != Fx::Off) { clearState(); active = s.type; fade = 0; }
+    if (active == Fx::Off && s.type != Fx::Off) { clearState (s.type); active = s.type; fade = 0; }
 
     double v[5];
     const double pc = fresh ? 1.0 : 1.0 - std::exp (-n / (0.015 * fs));
@@ -62,7 +67,7 @@ void EffectUnit::process (const FxSettings& s, double* l, double* r, int n) noex
         l[i] = (l[i] * (1.0 - wetLevel) + wl[i] * wetLevel) * outGain;
         r[i] = (r[i] * (1.0 - wetLevel) + wr[i] * wetLevel) * outGain;
     }
-    if (active != s.type && wetLevel <= 0) { active = s.type; clearState(); }
+    if (active != s.type && wetLevel <= 0) { active = s.type; clearState (s.type); }
 }
 
 void EffectUnit::distort (int type, const double* v, double mix, double* l, double* r, int n) noexcept
@@ -90,7 +95,7 @@ void EffectUnit::distort (int type, const double* v, double mix, double* l, doub
                     }
                     case Fx::SoftClip:   y = shaper::softKnee (u * drive + v[1] * 0.7, 0.4 + 0.6 * v[2]) - shaper::softKnee (v[1] * 0.7, 0.4 + 0.6 * v[2]); break;
                     case Fx::HardClip:   y = shaper::softKnee (u * drive + v[1] * 0.7, v[2] * 0.4) - v[1] * 0.7; break;
-                    case Fx::Wavefolder: { const double w = u * drive * 0.6 + v[1]; y = lerp (shaper::fold (w), std::sin (w * kPi / 2), v[2]) - lerp (shaper::fold (v[1]), std::sin (v[1] * kPi / 2), v[2]); break; }
+                    case Fx::Wavefolder: { const double w = u * drive * 0.6 + v[1]; y = lerp (shaper::fold (w), fastSin (w * 0.25), v[2]) - lerp (shaper::fold (v[1]), std::sin (v[1] * kPi / 2), v[2]); break; }
                     default:             { const double th = 1.0 - 0.9 * v[2]; y = shaper::fold ((u * drive * 0.5 + v[1] * th) / th) * std::sqrt (th) - v[1] * std::sqrt (th); break; }
                 }
                 return lerp (u, y * comp, mix);
@@ -108,15 +113,15 @@ void EffectUnit::render (const FxSettings& s, const double* v, double* l, double
 {
     const double slew = 1.0 - std::exp (-1.0 / (0.05 * fs));
     auto glide = [&] (int c, double target) noexcept { if (time[c] <= 0) time[c] = target; time[c] += (target - time[c]) * slew; return time[c]; };
-    auto sine = [] (double p) noexcept { return std::sin (kTwoPi * p); };
+    auto sine = [] (double p) noexcept { return fastSin (p); };
     auto spin = [] (double& p, double inc) noexcept { p = wrap01 (p + inc); };
 
     // Position in a repeating cycle, locked to the beat when synced
     auto newCycle = [&] (double hz, int i, double& frac) noexcept
     {
         long long c;
-        if (s.time.sync) { const double p = (s.time.beats + i * (s.time.divisionBeats / (s.time.divisionSeconds * fs))) / s.time.divisionBeats; c = (long long) std::floor (p); frac = p - std::floor (p); }
-        else { cyclePos += hz / fs; c = (long long) std::floor (cyclePos); frac = cyclePos - std::floor (cyclePos); }
+        if (s.time.sync) { const double p = (s.time.beats + i * (s.time.divisionBeats / (s.time.divisionSeconds * fs))) / s.time.divisionBeats; c = (long long) fastFloor (p); frac = p - fastFloor (p); }
+        else { cyclePos += hz / fs; c = (long long) fastFloor (cyclePos); frac = cyclePos - fastFloor (cyclePos); }
         const bool isNew = c != lastCycle; lastCycle = c; return isNew;
     };
 
@@ -167,7 +172,7 @@ void EffectUnit::render (const FxSettings& s, const double* v, double* l, double
                 double* io[2] = { l + i, r + i }; double* fb[2] = { &fbL, &fbR };
                 for (int c = 0; c < 2; ++c)
                 {
-                    const double f = clamp (v[3] * std::exp2 (v[1] * 2.5 * sine (lfo[0] + 0.15 * c)), 30.0, fs * 0.4), t = std::tan (kPi * f / fs), a = (t - 1) / (t + 1);
+                    const double f = clamp (v[3] * fastExp2 (v[1] * 2.5 * sine (lfo[0] + 0.15 * c)), 30.0, fs * 0.4), t = fastTan (kPi * f / fs), a = (t - 1) / (t + 1);
                     double x = *io[c] + softSat (*fb[c] * v[2] * 0.95);
                     for (size_t k = 0; k < 6; ++k) { auto& z = ap[k][(size_t) c]; const double y = a * x + z; z = x - a * y; x = y; }
                     *fb[c] = x; *io[c] = 0.5 * (*io[c] - x) * 1.4;
@@ -191,7 +196,7 @@ void EffectUnit::render (const FxSettings& s, const double* v, double* l, double
             for (int i = 0; i < n; ++i)
             {
                 spin (lfo[0], inc);
-                auto w = [&] (double p) { const double q = sine (p); return lerp (q, std::tanh (q * 8.0), v[3]); };
+                auto w = [&] (double p) { const double q = sine (p); return lerp (q, exactTanh (q * 8.0), v[3]); };
                 const double pan = v[1] * w (lfo[0]), trem = 1 - v[2] * (0.5 + 0.5 * w (lfo[0] * 1 + 0.25)), a = (pan + 1) * kPi / 4;
                 const double x = l[i], y = r[i];
                 l[i] = x * std::cos (a) * 1.41421356 * trem; r[i] = y * std::sin (a) * 1.41421356 * trem;
@@ -259,7 +264,7 @@ void EffectUnit::render (const FxSettings& s, const double* v, double* l, double
             for (int i = 0; i < n; ++i)
             {
                 holdPhase += inc * (1 + v[2] * 0.8 * rng.bi());
-                if (holdPhase >= 1 || inc >= 1) { holdPhase -= std::floor (holdPhase); held[0] = std::round (l[i] * q) / q; held[1] = std::round (r[i] * q) / q; }
+                if (holdPhase >= 1 || inc >= 1) { holdPhase -= fastFloor (holdPhase); held[0] = fastRound (l[i] * q) / q; held[1] = fastRound (r[i] * q) / q; }
                 l[i] = v[3] >= 0.999 ? held[0] : filt[0].lp (held[0], tc); r[i] = v[3] >= 0.999 ? held[1] : filt[1].lp (held[1], tc);
             }
             break;
@@ -382,7 +387,7 @@ void EffectUnit::render (const FxSettings& s, const double* v, double* l, double
                 {
                     const int k = sliceAge % sliceLen; const double p = slicePos + (sliceReverse ? sliceLen - 1 - k : k), edge = clamp (std::min (k, sliceLen - k) / std::min (xf, sliceLen * 0.25), 0.0, 1.0);
                     a = delay.at (0, p) * edge; b = delay.at (1, p) * edge;
-                    if (glitch && v[2] > 0) { holdPhase += std::pow (0.05, v[2]); if (holdPhase >= 1) { holdPhase -= 1; held[0] = std::round (a * 12) / 12; held[1] = std::round (b * 12) / 12; } a = lerp (a, held[0], v[2]); b = lerp (b, held[1], v[2]); }
+                    if (glitch && v[2] > 0) { holdPhase += std::pow (0.05, v[2]); if (holdPhase >= 1) { holdPhase -= 1; held[0] = fastRound (a * 12) / 12; held[1] = fastRound (b * 12) / 12; } a = lerp (a, held[0], v[2]); b = lerp (b, held[1], v[2]); }
                     if (! glitch) { const double sh = std::pow (1 - frac, 1 + 6 * v[2]); a *= sh; b *= sh; }
                     ++sliceAge;
                 }
@@ -426,7 +431,7 @@ void EffectUnit::render (const FxSettings& s, const double* v, double* l, double
             for (int i = 0; i < n; ++i)
             {
                 spin (lfo[1], 0.37 / fs); const double f = v[0] * (1 + 0.5 * v[1] * sine (lfo[1])); spin (lfo[0], std::min (f, fs * 0.45) / fs); spin (lfo[2], std::min (f * (1 + 0.02 * v[3]), fs * 0.45) / fs);
-                auto w = [&] (double p) { const double q = sine (p); return lerp (q, std::tanh (q * 5), v[2]); };
+                auto w = [&] (double p) { const double q = sine (p); return lerp (q, exactTanh (q * 5), v[2]); };
                 l[i] *= w (lfo[0]); r[i] *= w (lfo[2]);
             }
             break;

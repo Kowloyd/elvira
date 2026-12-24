@@ -24,7 +24,7 @@ void Voice::setOversampling (int factor, const Fft* f)
 {
     os = factor; fsOs = fs * factor; fft = f;
     dcCoef = 1.0 - kTwoPi * 10.0 / fsOs;
-    decL.setFactor (factor); decR.setFactor (factor);
+    dec.setFactor (factor);
     filter.reset();
     if (active) oscC.start (0, 0, liveGrains, rng, fft);
 }
@@ -33,7 +33,7 @@ void Voice::kill()
 {
     active = gate = false; pending = {}; drone = false; droneGain = droneTo = 0; stealGain = 1; polyPressure = 0; lastA = lastC = 0;
     for (auto* e : { &amp, &filt, &mod }) e->kill();
-    filter.reset(); decL.reset(); decR.reset();
+    filter.reset(); dec.reset();
     clearTaps(); slowMod.fill (0);
 }
 
@@ -78,7 +78,7 @@ void Voice::begin (int n, int ch, double vel, bool fresh, bool overlapped, doubl
     if (fresh)
     {
         for (auto* e : { &amp, &filt, &mod }) e->kill();
-        filter.reset(); decL.reset(); decR.reset();
+        filter.reset(); dec.reset();
         lastA = lastC = 0; bLfo = 0;
         const double r = cur[VP::aRand];
         oscA.reset (r * rng.uni());
@@ -109,7 +109,8 @@ void Voice::updateControl (const Values& p, const Wavetable* user, const SharedT
     // Modulated values are already smooth, so they reach their target within the block.
     auto ramp = [&] (double& value, double& step, double target, bool modulated)
     {
-        if (snap) { value = target; step = 0; }
+        // A knob that stands still arrives (within -140 dB), so that nothing below is calculated twice.
+        if (snap || (! modulated && std::abs (target - value) <= 1e-7 * std::max (1.0, std::abs (target)))) { value = target; step = 0; }
         else step = (target - value) * (modulated ? 1.0 : coef) * inv;
     };
     for (int i : kSmoothed) ramp (cur[(size_t) i], inc[(size_t) i], p[(size_t) i], m.modulated[i]);
@@ -172,6 +173,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
     const double lfoInc = p[VP::bRate] / fs;
     const double wheel = exprWheel * g[GP::gWheelB], press = exprPress * g[GP::gPressCut], slide = exprSlide * g[GP::gSlideWt];
     const double invOs = 1.0 / os;
+    auto exp2 = [] (double x) noexcept { return fastExp2 (x); };
     const double fadeStep = 1.0 / (0.003 * fs);
     const bool cMod = mix.bc + mix.ac + mixInc.bc * n + mixInc.ac * n > 1e-9;
 
@@ -198,7 +200,12 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
         }
     }
 
-    double bufL[8], bufR[8];
+    V2 buf[8];
+    // An oscillator that nobody hears only keeps its place in the cycle.
+    int moving[std::size (kSmoothed)], numMoving = 0; for (int k : kSmoothed) if (inc[(size_t) k] != 0) moving[numMoving++] = k;
+    auto on = [&] (int k) { return cur[(size_t) k] != 0 || inc[(size_t) k] != 0; };
+    const bool useB = vm.audioCount > 0 || (vm.needs & 2) != 0 || mix.b != 0 || mixInc.b != 0 || mix.bc != 0 || mixInc.bc != 0 || bMode == OscillatorB::Sync || on (VP::bSync) || on (VP::bAmount) || wheel != 0 || meDest == 1;
+    const bool useA = vm.audioCount > 0 || (vm.needs & 1) != 0 || mix.a != 0 || mixInc.a != 0 || mix.ac != 0 || mixInc.ac != 0 || (useB && (mix.ab != 0 || mixInc.ab != 0 || bMode == OscillatorB::CrossMod)) || cSet.grain.source == 3;
     const double droneStep = (dronePitch - (first ? dronePitch : pitch)) / n, droneInc = (droneTo - droneGain) / n;
     if (drone) { glideStep = 0; if (first) pitch = dronePitch; }
     const bool audioMod = vm.audioCount > 0;
@@ -213,7 +220,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
     }
     for (int i = 0; i < n; ++i)
     {
-        for (int k : kSmoothed) cur[(size_t) k] += inc[(size_t) k];
+        for (int k = 0; k < numMoving; ++k) { const auto m = (size_t) moving[k]; cur[m] += inc[m]; }
         mix.a += mixInc.a; mix.b += mixInc.b; mix.c += mixInc.c; mix.ab += mixInc.ab; mix.bc += mixInc.bc; mix.ca += mixInc.ca; mix.ac += mixInc.ac;
 
         for (int k = 0; k < 3; ++k) pitchMod[k] += pitchInc[k];
@@ -231,15 +238,15 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
         // Pitch
         const double semis = pitch + cur[VP::vTune] + uniDetune + exprBend + (meDest == 0 ? me * 24.0 : 0.0);
-        const double keyHz = tuneA4 * std::exp2 ((semis - 69.0) / 12.0);
-        double fA = (trA ? keyHz : cur[VP::aFreq]) * std::exp2 ((octA + cur[VP::aFine] * 0.01 + (meDest == 2 ? me * 24.0 : 0.0) + pitchMod[0]) / 12.0) + cur[VP::aDetune];
-        double fB = (trB ? keyHz : cur[VP::bFreq]) * std::exp2 ((octB + cur[VP::bFine] * 0.01 + pitchMod[1]) / 12.0) * cur[VP::bRatio] * cur[VP::bFRatio];
+        const double keyHz = tuneA4 * memo[0] ((semis - 69.0) / 12.0, exp2);
+        double fA = (trA ? keyHz : cur[VP::aFreq]) * memo[1] ((octA + cur[VP::aFine] * 0.01 + (meDest == 2 ? me * 24.0 : 0.0) + pitchMod[0]) / 12.0, exp2) + cur[VP::aDetune];
+        double fB = (trB ? keyHz : cur[VP::bFreq]) * memo[2] ((octB + cur[VP::bFine] * 0.01 + pitchMod[1]) / 12.0, exp2) * cur[VP::bRatio] * cur[VP::bFRatio];
         const double incA = clamp (fA / fsOs, 0.0, 0.45), incB = clamp (fB / fsOs, 0.0, 0.45);
 
         // Modulation amount, with its own slow modulator (Depth and Rate)
         bLfo = wrap01 (bLfo + lfoInc);
         double amt = cur[VP::bAmount] + wheel + (meDest == 1 ? me : 0.0) + slowMod[AudioTarget::BAmount];
-        if (cur[VP::bDepth] > 0) amt *= 1.0 - cur[VP::bDepth] * (0.5 - 0.5 * std::cos (kTwoPi * bLfo));
+        if (cur[VP::bDepth] > 0) amt *= 1.0 - cur[VP::bDepth] * (0.5 - 0.5 * fastCos (bLfo));
         amt = clamp (amt, 0.0, 1.0);
         const double amt2 = amt * amt;
 
@@ -252,16 +259,16 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
         // Filter
         double oct = slowMod[AudioTarget::Cutoff] * 9.97 + cur[VP::fEnv] * fe + press + cur[VP::fKey] * (semis - 60.0) / 12.0;
-        const double cut = cur[VP::fCut] * std::exp2 (clamp (oct, -12.0, 12.0));
+        const double cut = cur[VP::fCut] * memo[3] (clamp (oct, -12.0, 12.0), exp2);
         const double st = cur[VP::fStereo];
         double cL = cut, cR = cut;
-        if (st != 0) { const double q = std::exp2 (st); cL = cut / q; cR = cut * q; }
+        if (st != 0) { const double q = memo[4] (st, exp2); cL = cut / q; cR = cut * q; }
         filter.setCoefficients (cL, cR, cur[VP::fRes] + (meDest == 7 ? me : 0.0) + slowMod[AudioTarget::Reso], cur[VP::fDrive], cur[VP::fSat], cur[VP::fMorph], fsOs);
 
         // Mixer gains, constant power, unity in the centre
-        auto pan = [] (double x, double& l, double& r) { x = clamp (x, -1.0, 1.0); if (x == 0) { l = r = 1; return; } const double a = (x + 1) * kPi / 4; l = 1.41421356 * std::cos (a); r = 1.41421356 * std::sin (a); };
+        auto pan = [] (Pan& m, double x, double& l, double& r) { x = clamp (x, -1.0, 1.0); if (x != m.at) { m.at = x; if (x == 0) m.l = m.r = 1; else { const double a = (x + 1) * kPi / 4; m.l = 1.41421356 * fastCos (a / kTwoPi); m.r = 1.41421356 * fastSin (a / kTwoPi); } } l = m.l; r = m.r; };
         double aL, aR, bL, bR, cLg, cRg;
-        pan (cur[VP::aPan], aL, aR); pan (cur[VP::bPan], bL, bR); pan (cur[VP::cPan], cLg, cRg);
+        pan (pans[0], cur[VP::aPan], aL, aR); pan (pans[1], cur[VP::bPan], bL, bR); pan (pans[2], cur[VP::cPan], cLg, cRg);
         double gA = mix.a, gB = mix.b, gC = std::max (0.0, mix.c + (meDest == 9 ? me : 0.0));
 
         const double wtMid = in.wtPos, pwMid = in.pw, morphMid = in.morph, harmMid = in.harm, gA0 = gA, gB0 = gB, gC0 = gC;
@@ -285,8 +292,8 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
                     am[(size_t) a.target] += y * a.amount;
                 }
                 using T = AudioTarget;
-                rateA = am[T::PitchA] != 0 ? std::exp2 (clamp (am[T::PitchA], -2.0, 2.0) * kPitchModRange / 12.0) : 1.0;
-                rateB = am[T::PitchB] != 0 ? std::exp2 (clamp (am[T::PitchB], -2.0, 2.0) * kPitchModRange / 12.0) : 1.0;
+                rateA = am[T::PitchA] != 0 ? fastExp2 (clamp (am[T::PitchA], -2.0, 2.0) * kPitchModRange / 12.0) : 1.0;
+                rateB = am[T::PitchB] != 0 ? fastExp2 (clamp (am[T::PitchB], -2.0, 2.0) * kPitchModRange / 12.0) : 1.0;
                 pmA = am[T::PhaseA]; pmB = am[T::PhaseB];
                 gA = clamp (gA0 + am[T::LevelA], 0.0, 1.25); gB = clamp (gB0 + am[T::LevelB], 0.0, 1.25); gC = clamp (gC0 + am[T::LevelC], 0.0, 1.25);
                 in.wtPos = wtBase = clamp (wtMid + am[T::Table], 0.0, 1.0); in.pw = pwBase = clamp (pwMid + am[T::Width], 0.02, 0.98);
@@ -296,7 +303,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
             // B first: it is A's modulator and sync master.
             const double crossPm = bMode == OscillatorB::CrossMod ? amt2 * 0.6 * lastA : 0.0;
-            const double b = oscB.process (std::min (incB * rateB, 0.45), cur[VP::bPhase] + pmB + fbPm + crossPm + mix.ab * mix.ab * 1.2 * lastA, cur[VP::bFeed], wtBase);
+            const double b = ! useB ? oscB.skip (std::min (incB * rateB, 0.45), cur[VP::bPhase] + pmB) : oscB.process (std::min (incB * rateB, 0.45), cur[VP::bPhase] + pmB + fbPm + crossPm + mix.ab * mix.ab * 1.2 * lastA, cur[VP::bFeed], wtBase);
 
             in.inc = std::min (incA * rateA, 0.45);
             in.pm = cur[VP::aPhase] + pmA + fbPm + mix.ca * mix.ca * 1.2 * lastC;
@@ -306,7 +313,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
             {
                 case OscillatorB::LinearFM: in.inc += amt2 * 8.0 * incB * oscB.dcBlocked (b, dcCoef); break;   // through zero, index 0..8
                 case OscillatorB::PhaseMod: in.pm += amt2 * 1.3 * b; break;
-                case OscillatorB::ExpFM:    if (amt > 0) in.inc *= std::exp2 (amt2 * 3.0 * b); break;
+                case OscillatorB::ExpFM:    if (amt > 0) in.inc *= fastExp2 (amt2 * 3.0 * b); break;
                 case OscillatorB::RingMod:  ring = amt; break;
                 case OscillatorB::Sync:     in.inc *= 1.0 + 7.0 * amt2; break;                                // sync sweep
                 case OscillatorB::CrossMod: in.pm += amt2 * 0.9 * b; break;
@@ -317,12 +324,12 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
                     break;
             }
             in.inc = clamp (in.inc, -0.49, 0.49);
-            double a = oscA.process (in);
+            double a = useA ? oscA.process (in) : oscA.skip (in);
             if (ring > 0) a = lerp (a, a * b * 1.3, ring);
             lastA = clamp (a, -1.5, 1.5);
 
             double c1 = 0, c2 = 0;
-            if (gC > 0 || mix.ca > 0 || vm.needOscC)
+            if (gC > 0 || mix.ca > 0 || (vm.needs & 4) != 0)
             {
                 double m = cMod ? mix.bc * mix.bc * 1.2 * b + mix.ac * mix.ac * 1.2 * lastA : 0.0;
                 if (feedbackOsc) m += fbPm;
@@ -336,7 +343,7 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
             preFilter += l + r;
             if (feedbackFilter[0]) { l += feedbackFilter[0][i]; r += feedbackFilter[1][i]; }
             filter.process (l, r);
-            bufL[k] = l; bufR[k] = r;
+            buf[k] = V2 (l, r);
             last = { lastA, b, lastC, softSat (0.5 * (l + r)) * ampGain };
             if (vm.writeTaps)
                 for (size_t t = 0; t < 4; ++t) taps[t][(size_t) ((osPos + i * os + k) & tapMask)] = last[t];
@@ -351,10 +358,11 @@ void Voice::process (const Values& p, const std::array<double, GP::count>& g, co
 
         if (pending.active) stealGain = std::max (0.0, stealGain - fadeStep);
         double vL, vR;
-        pan (cur[VP::vPan] + uniPan + 2.0 * slowMod[AudioTarget::VoicePan], vL, vR);
+        pan (pans[3], cur[VP::vPan] + uniPan + 2.0 * slowMod[AudioTarget::VoicePan], vL, vR);
         const double gain = ampGain * clamp (cur[VP::vLevel] + slowMod[AudioTarget::VoiceLevel], 0.0, 1.0) * uniGain * stealGain;
-        outL[(size_t) i] = decL.process (bufL) * gain * vL;
-        outR[(size_t) i] = decR.process (bufR) * gain * vR;
+        const V2 y = dec.process (buf);
+        outL[(size_t) i] = y.a() * gain * vL;
+        outR[(size_t) i] = y.b() * gain * vR;
     }
 
     tapsDirty |= vm.writeTaps;

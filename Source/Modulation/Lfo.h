@@ -38,7 +38,7 @@ public:
             const double hz = sync ? clock.bpm() / 60.0 / div * rateScale : p[PRate];
             pos += hz * n / fs;
         }
-        const double x = pos + p[PPhase], cyc = std::floor (x);
+        const double x = pos + p[PPhase], cyc = fastFloor (x);
         const double y = shape ((int) p[PWave], x - cyc, (long long) cyc, p[PWidth], drawn);
 
         age += n / fs;

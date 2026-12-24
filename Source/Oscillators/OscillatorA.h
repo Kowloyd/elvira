@@ -42,6 +42,9 @@ public:
         for (int k = 0; k < numPartials; ++k) amps[(size_t) k] *= g;
     }
 
+    // Keeps the phase running without calculating the wave.
+    double skip (const Input& in) noexcept { phase = wrap01 (phase + in.inc); lastEff = wrap01 (phase + in.pm); prevOut = 0; return 0; }
+
     double process (const Input& in) noexcept
     {
         phase = wrap01 (phase + in.inc);
@@ -53,7 +56,7 @@ public:
             // step over two samples (2-point polyBLEP).
             const double before = shape (wrap01 (phase + in.pm), in);
             const double target = in.syncFrac * in.inc;
-            double d = target - phase; d -= std::round (d);
+            double d = target - phase; d -= fastRound (d);
             phase = wrap01 (phase + d * in.syncAmount);
             const double after = shape (wrap01 (phase + in.pm), in);
             const double step = after - before, t = in.syncFrac;
@@ -64,7 +67,7 @@ public:
         }
 
         const double eff = wrap01 (phase + in.pm);
-        double d = eff - lastEff; d -= std::round (d);
+        double d = eff - lastEff; d -= fastRound (d);
         lastEff = eff;
         peakInc = std::max (std::abs (d), peakInc * 0.998);
 

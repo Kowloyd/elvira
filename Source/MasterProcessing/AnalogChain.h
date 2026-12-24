@@ -64,7 +64,7 @@ public:
                 }
                 if (filterLevel > 0 && (s.filterSides == 0 || s.filterSides == 3 || s.filterSides == k + 1))
                 {
-                    const double fd = 1 + 15 * s.filterDrive * s.filterDrive, u = s.filterDrive > 0 ? lerp (x, std::tanh (x * fd) / std::pow (fd, 0.6), std::min (1.0, s.filterDrive * 6)) : x;
+                    const double fd = 1 + 15 * s.filterDrive * s.filterDrive, u = s.filterDrive > 0 ? lerp (x, exactTanh (x * fd) / std::pow (fd, 0.6), std::min (1.0, s.filterDrive * 6)) : x;
                     const double kq = c.k, a1 = 1 / (1 + c.g * (c.g + kq)), hp = (u - (c.g + kq) * c.i1 - c.i2) * a1, v1 = c.g * hp, bp = v1 + c.i1, v2 = c.g * bp, lp = v2 + c.i2, n1 = bp + v1;
                     c.i1 = n1 / std::sqrt (1 + 0.01 * n1 * n1); c.i2 = lp + v2;
                     const int mode = s.filterSides == 3 && k == 1 && s.filterMode < 2 ? 1 - s.filterMode : s.filterMode;   // opposite: right swaps low and high pass
@@ -91,9 +91,9 @@ private:
             case 2: return shaper::triode (x, 0.6);
             case 3: return shaper::diode (x);
             case 4: return shaper::transistor (x * 0.8);
-            case 5: return std::sin (clamp (x, -60.0, 60.0) * kPi / 2);
+            case 5: return fastSin (clamp (x, -60.0, 60.0) * 0.25);
             case 6: return shaper::fold (x);
-            default: { c.last = std::sin (clamp (x, -30.0, 30.0) * 1.4 + 2.2 * c.last) * 0.9; return c.last; }   // experimental: remembers its last output
+            default: { c.last = fastSin ((clamp (x, -30.0, 30.0) * 1.4 + 2.2 * c.last) / kTwoPi) * 0.9; return c.last; }   // experimental: remembers its last output
         }
     }
 

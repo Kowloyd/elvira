@@ -23,9 +23,9 @@ public:
     }
     void clear() noexcept
     {
-        for (auto& l : line) std::fill (l.begin(), l.end(), 0.0f);
+        age = 0;   // the long lines count as silent from now on; see StereoDelay
         for (auto& d : diff) std::fill (d.begin(), d.end(), 0.0f);
-        pre.clear(); pitch.clear(); heads.reset(); pos = 0; for (auto& p : dpos) p = 0; for (auto& f : low) f.z = 0; for (auto& f : high) f.z = 0; for (auto& f : dcf) f.z = 0; sizeNow = preNow = -1; shL = shR = 0;
+        pre.clear(); pitch.clear(); heads.reset(); pos = 0; for (auto& p : dpos) p = 0; for (auto* f : { low, high, dcf }) std::fill (f, f + kLines, 0.0); sizeNow = preNow = -1; shL = shR = 0;
     }
 
     void process (const Settings& s, double* l, double* r, int n) noexcept
@@ -40,7 +40,9 @@ public:
             g[i] = std::pow (0.001, loop / s.decay); gl[i] = std::pow (0.001, loop / (s.decay * (1.0 + s.lowBoost)));   // low frequencies may ring longer
         }
         const double dep = s.motion * (type == Dark ? 0.0016 : 0.0007) * fs, ratio = std::exp2 (s.interval / 12), win = 0.06 * fs, k = type == Dark ? 0.72 : 0.65;
-        for (int i = 0; i < kLines; ++i) inc[i] = (type == Dark ? 0.11 : 0.37) * (1 + 0.083 * i) / fs;
+        // The slow movement of the lines is calculated at both ends of the block and straight in between.
+        double sway[kLines], swayStep[kLines];
+        for (int i = 0; i < kLines; ++i) { const double inc = (type == Dark ? 0.11 : 0.37) * (1 + 0.083 * i) / fs; sway[i] = dep * fastSin (phase[i]) + dep; phase[i] = wrap01 (phase[i] + inc * n); swayStep[i] = (dep * fastSin (phase[i]) + dep - sway[i]) / n; }
 
         for (int t = 0; t < n; ++t)
         {
@@ -54,13 +56,16 @@ public:
                 pitch.write (tailL, tailR); heads.advance (pitch, ratio, win); const double amt = s.shimmer * 0.62;
                 a += softSat (heads.read (pitch, 0) * amt); b += softSat (heads.read (pitch, 1) * amt);
             }
-            double x[kLines];
+            double x[kLines], y[kLines];
             for (int i = 0; i < kLines; ++i)
             {
-                phase[i] = wrap01 (phase[i] + inc[i]);
-                const double d = clamp (base[i] * sizeNow + dep * std::sin (kTwoPi * phase[i]) + dep, 2.0, (double) line[i].size() - 4.0);
-                const double y = readLine (i, d), h = high[i].lp (y, hc), lo = low[i].lp (h, lc);
-                x[i] = (h - lo) * g[i] + lo * gl[i];
+                sway[i] += swayStep[i];
+                y[i] = readLine (i, clamp (base[i] * sizeNow + sway[i], 2.0, (double) line[i].size() - 4.0));
+            }
+            for (int i = 0; i < kLines; i += 2)
+            {
+                V2 h = V2::load (high + i), lo = V2::load (low + i); h += V2 (hc) * (V2::load (y + i) - h); lo += V2 (lc) * (h - lo); h.store (high + i); lo.store (low + i);
+                ((h - lo) * V2::load (g + i) + lo * V2::load (gl + i)).store (x + i);
             }
             double outL = 0, outR = 0;
             for (int i = 0; i < kLines; ++i) { static constexpr int sL[kLines] = { 1, -1, 1, 1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, -1, 1 }; ((i & 1) ? outR : outL) += x[i] * sL[i]; }
@@ -69,9 +74,10 @@ public:
             for (int i = 0; i < kLines; ++i)
             {
                 const double in = ((i & 1) ? b : a) * ((i & 2) ? -0.35 : 0.35);
-                line[i][(size_t) (pos & (int) (line[i].size() - 1))] = (float) dcf[i].hp (x[i] + in, dc);
+                const double z = x[i] + in; dcf[i] += dc * (z - dcf[i]);
+                line[i][(size_t) (pos & (int) (line[i].size() - 1))] = (float) (z - dcf[i]);
             }
-            ++pos;
+            ++pos; if (age < (1 << 28)) ++age;
             l[t] = tailL * 1.5; r[t] = tailR * 1.5;
         }
     }
@@ -80,12 +86,19 @@ private:
     static constexpr int kLines = 16;
     static void hadamard (double* x) noexcept   // energy-preserving mixing of all lines
     {
-        for (int h = 1; h < kLines; h <<= 1) for (int i = 0; i < kLines; i += 2 * h) for (int j = i; j < i + h; ++j) { const double a = x[j], b = x[j + h]; x[j] = a + b; x[j + h] = a - b; }
+        for (int i = 0; i < kLines; i += 2) { const double a = x[i], b = x[i + 1]; x[i] = a + b; x[i + 1] = a - b; }
+        for (int h = 2; h < kLines; h <<= 1) for (int i = 0; i < kLines; i += 2 * h) for (int j = i; j < i + h; j += 2) { const V2 a = V2::load (x + j), b = V2::load (x + j + h); (a + b).store (x + j); (a - b).store (x + j + h); }
         for (int i = 0; i < kLines; ++i) x[i] *= 0.25;
     }
     double readLine (int i, double d) const noexcept
     {
         const auto& b = line[i]; const int m = (int) b.size() - 1, k = (int) d; const double t = d - k;
+        if (k + 2 >= age)   // reaches back beyond the last clear()
+        {
+            auto at = [&] (int j) { return j <= age && j > 0 ? (double) b[(size_t) ((pos - j) & m)] : 0.0; };
+            const double ym = at (k - 1), y0 = at (k), y1 = at (k + 1), y2 = at (k + 2), c1 = 0.5 * (y1 - ym), c2 = ym - 2.5 * y0 + 2 * y1 - 0.5 * y2, c3 = 0.5 * (y2 - ym) + 1.5 * (y0 - y1);
+            return ((c3 * t + c2) * t + c1) * t + y0;
+        }
         const double ym = b[(size_t) ((pos - k + 1) & m)], y0 = b[(size_t) ((pos - k) & m)], y1 = b[(size_t) ((pos - k - 1) & m)], y2 = b[(size_t) ((pos - k - 2) & m)];
         const double c1 = 0.5 * (y1 - ym), c2 = ym - 2.5 * y0 + 2 * y1 - 0.5 * y2, c3 = 0.5 * (y2 - ym) + 1.5 * (y0 - y1);
         return ((c3 * t + c2) * t + c1) * t + y0;
@@ -94,7 +107,7 @@ private:
 
     double fs = 48000; Type type = Hall;
     std::array<std::vector<float>, kLines> line; std::array<std::vector<float>, 8> diff; std::array<int, 8> dpos {};
-    double base[kLines] {}, phase[kLines] {}, inc[kLines] {}; OnePole low[kLines], high[kLines], dcf[kLines];
-    StereoDelay pre, pitch; PitchHeads heads; int pos = 0; double sizeNow = -1, preNow = -1, tailL = 0, tailR = 0, shL = 0, shR = 0;
+    double base[kLines] {}, phase[kLines] {}, low[kLines] {}, high[kLines] {}, dcf[kLines] {};
+    StereoDelay pre, pitch; PitchHeads heads; int pos = 0, age = 0; double sizeNow = -1, preNow = -1, tailL = 0, tailR = 0, shL = 0, shR = 0;
 };
 } // namespace qe

@@ -57,10 +57,12 @@ int ModDst::fromId (const std::string& s)
     return -1;
 }
 
+static int needOf (int source) noexcept { return source >= ModSrc::OscA && source <= ModSrc::OscC ? 1 << (source - ModSrc::OscA) : 0; }
+
 void ModulationMatrix::compile (const ModPatch& patch) noexcept
 {
     global.count = 0; numActive = 0; taps = false;
-    globalModulated.fill (false); needC.fill (false);
+    globalModulated.fill (false); needs.fill (0);
     for (size_t v = 0; v < kNumVoices; ++v) { control[v].count = audioCount[v] = destCount[v] = 0; }
     auto wasModulated = modulated;
     for (auto& m : modulated) m.fill (false);
@@ -74,13 +76,13 @@ void ModulationMatrix::compile (const ModPatch& patch) noexcept
         old = c;
         if (! c.active()) continue;
         ++numActive;
-        if (ModDst::isGlobal (c.dest)) { global.add (s); globalModulated[(size_t) (c.dest - ModDst::Global)] = true; if (c.source == ModSrc::OscC) needC.fill (true); continue; }
+        if (ModDst::isGlobal (c.dest)) { global.add (s); globalModulated[(size_t) (c.dest - ModDst::Global)] = true; if (const int b = needOf (c.source)) for (auto& n : needs) n |= b; continue; }
 
         for (int v = 0; v < kNumVoices; ++v)
         {
             if (c.targetVoice != 0 && c.targetVoice != v + 1) continue;
             const int from = c.sourceVoice == 0 ? v : c.sourceVoice - 1;
-            if (c.source == ModSrc::OscC) needC[(size_t) from] = true;
+            needs[(size_t) from] |= needOf (c.source);
             if (c.isAudioRate() && audioCount[(size_t) v] < kMaxAudio)
             {
                 auto& a = audio[(size_t) v][(size_t) audioCount[(size_t) v]++];
@@ -168,7 +170,7 @@ void ModulationMatrix::processVoice (int voice, const std::array<double, VP::cou
     m.modulated = modulated[v].data();
     m.pitch[0] = m.pitch[1] = m.pitch[2] = 0;
     m.audio = audio[v].data(); m.audioCount = audioCount[v];
-    m.needOscC = needC[v]; m.writeTaps = taps;
+    m.needs = needs[v]; if (const int sh = (int) in[VP::shSource]; sh >= 4 && sh <= 6) m.needs |= 1 << (sh - 4); m.writeTaps = taps;
 
     auto& total = sum[v];
     for (int i = 0; i < destCount[v]; ++i) total[(size_t) dests[v][(size_t) i]] = 0;

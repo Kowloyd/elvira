@@ -19,5 +19,5 @@ private:
     std::unique_ptr<Zones> zones;
     juce::TextButton learn { "Learn" }, load { "Import .scl" };
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::String shownTexts;
+    juce::String shownTexts; Watch watch;
 };

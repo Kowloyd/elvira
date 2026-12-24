@@ -19,7 +19,7 @@ public:
     int current() const noexcept { return active; }
 
 private:
-    void clearState() noexcept;
+    void clearState (int nextType) noexcept;
     void render (const FxSettings&, const double* v, double* l, double* r, int n) noexcept;
     void distort (int type, const double* v, double mix, double* l, double* r, int n) noexcept;
     double rate (const FxSettings& s, double hz) const noexcept { return s.time.sync ? 1.0 / s.time.divisionSeconds : hz; }

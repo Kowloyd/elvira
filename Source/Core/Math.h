@@ -3,6 +3,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #if defined(__SSE2__) || defined(_M_X64)
@@ -14,9 +15,31 @@ namespace qe
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 
-inline double wrap01 (double x) noexcept { return x - std::floor (x); }
+// Rounding without a library call. Exact for every value that occurs here (below 2^52).
+inline double fastFloor (double x) noexcept { const double t = (double) (long long) x; return t > x ? t - 1.0 : t; }
+inline double fastRound (double x) noexcept { return (double) (long long) (x + (x >= 0 ? 0.49999999999999994 : -0.49999999999999994)); }
+
+inline double wrap01 (double x) noexcept { return x - fastFloor (x); }
 inline double lerp (double a, double b, double t) noexcept { return a + (b - a) * t; }
 inline double clamp (double x, double lo, double hi) noexcept { return x < lo ? lo : (x > hi ? hi : x); }
+
+// Fast versions for sample loops. All are within 1e-9 of the library, far below 24-bit resolution.
+inline double fastExp2 (double x) noexcept
+{
+    x = clamp (x, -1000.0, 1000.0); const double k = fastFloor (x + 0.5), r = (x - k) * 0.69314718055994530942;   // -0.35 .. 0.35
+    const double p = 1 + r * (1 + r * (0.5 + r * (1.0 / 6 + r * (1.0 / 24 + r * (1.0 / 120 + r * (1.0 / 720 + r * (1.0 / 5040 + r * (1.0 / 40320))))))));
+    const uint64_t bits = (uint64_t) ((long long) k + 1023) << 52; double scale; std::memcpy (&scale, &bits, sizeof scale); return p * scale;
+}
+inline double fastExp (double x) noexcept { return fastExp2 (x * 1.44269504088896340736); }
+inline double fastSin (double turns) noexcept   // sin (2 pi turns)
+{
+    double x = turns - fastRound (turns); if (x > 0.25) x = 0.5 - x; else if (x < -0.25) x = -0.5 - x;
+    x *= 6.28318530717958647692; const double q = x * x;
+    return x * (1 + q * (-1.0 / 6 + q * (1.0 / 120 + q * (-1.0 / 5040 + q * (1.0 / 362880 + q * (-1.0 / 39916800 + q * (1.0 / 6227020800 - q * (1.0 / 1307674368000)))))))) ;
+}
+inline double fastCos (double turns) noexcept { return fastSin (turns + 0.25); }
+inline double fastTan (double x) noexcept { const double t = x * (1.0 / 6.28318530717958647692); return fastSin (t) / fastSin (t + 0.25); }
+inline double exactTanh (double x) noexcept { if (std::abs (x) < 0.02) { const double q = x * x; return x * (1 - q * (1.0 / 3 - q * (2.0 / 15 - q * (17.0 / 315)))); } const double e = fastExp (-2 * std::abs (x)); return std::copysign ((1 - e) / (1 + e), x); }
 
 // Smooth bounded saturators. Neither can exceed +/-1.
 inline double softSat (double x) noexcept { return x / std::sqrt (1.0 + x * x); }

@@ -87,7 +87,8 @@ private:
     OscillatorC oscC;
     VoiceFilter filter;
     VoiceEnvelope amp, filt, mod;
-    Decimator decL, decR;
+    Decimator dec;
+    std::array<Memo, 5> memo; struct Pan { double at = 9, l = 1, r = 1; }; std::array<Pan, 4> pans;
 
     // Smoothed copies of the continuous parameters, advanced once per sample.
     Values cur {}, inc {};

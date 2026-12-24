@@ -66,7 +66,7 @@ private:
 
     double readSource (bool isLive, int src, double p) const noexcept
     {
-        const double f = std::floor (p); const double t = p - f;
+        const double f = fastFloor (p); const double t = p - f;
         const auto& d = isLive ? live : shared->grainSource[src];
         const int n = (int) d.size();
         int i = (int) ((long long) f % n); if (i < 0) i += n;

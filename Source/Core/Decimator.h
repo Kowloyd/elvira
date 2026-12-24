@@ -1,5 +1,6 @@
 #pragma once
 #include "Math.h"
+#include "Simd.h"
 #include <array>
 
 namespace qe
@@ -29,15 +30,15 @@ public:
         mid = 0.5 / sum;
     }
 
-    void reset() noexcept { buf.fill (0.0); pos = 0; }
+    void reset() noexcept { buf.fill (V2()); pos = 0; }
 
-    double process (double a, double b) noexcept
+    V2 process (V2 a, V2 b) noexcept
     {
         push (a); push (b);
-        const double* c = buf.data() + pos + kHalf;   // centre of the window
-        double y = mid * c[0];
+        const V2* c = buf.data() + pos + kHalf;   // centre of the window
+        V2 y = V2 (mid) * c[0];
         for (int i = 0; i < kPairs; ++i)
-            y += h[(size_t) i] * (c[-(2 * i + 1)] + c[2 * i + 1]);
+            y += V2 (h[(size_t) i]) * (c[-(2 * i + 1)] + c[2 * i + 1]);
         return y;
     }
 
@@ -45,7 +46,7 @@ public:
     static constexpr int latency() { return kHalf; }
 
 private:
-    void push (double x) noexcept
+    void push (V2 x) noexcept
     {
         buf[(size_t) pos] = x;
         buf[(size_t) (pos + Taps)] = x;   // mirrored, so the window is always contiguous
@@ -53,19 +54,19 @@ private:
     }
 
     std::array<double, (size_t) kPairs> h {};
-    std::array<double, (size_t) (2 * Taps + 1)> buf {};
+    std::array<V2, (size_t) (2 * Taps + 1)> buf {};
     double mid = 0.5;
     int pos = 0;
 };
 
-// Decimates by 1, 2, 4 or 8. Early stages have wide transition bands and use short filters.
+// Stereo. Decimates by 1, 2, 4 or 8. Early stages have wide transition bands and use short filters.
 class Decimator
 {
 public:
     void setFactor (int f) noexcept { factor = f; reset(); }
     void reset() noexcept { s8.reset(); s4.reset(); s2.reset(); }
 
-    double process (double* x) noexcept
+    V2 process (V2* x) noexcept
     {
         if (factor == 8) for (int i = 0; i < 4; ++i) x[i] = s8.process (x[2 * i], x[2 * i + 1]);
         if (factor >= 4) for (int i = 0; i < 2; ++i) x[i] = s4.process (x[2 * i], x[2 * i + 1]);

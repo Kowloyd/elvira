@@ -1,6 +1,7 @@
 // Exercises the interface with the real processor. Optional argument: folder for screenshots.
 #include "Plugin/PluginEditor.h"
 #include <cstdio>
+#include <ctime>
 
 static int failures = 0;
 static void check (bool ok, const juce::String& t) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", t.toRawUTF8()); failures += ! ok; }
@@ -158,6 +159,7 @@ int main (int argc, char** argv)
     int waited = 0; auto after = [&waited] (int n) { return [&waited, n] { if (++waited < n) return false; waited = 0; return true; }; };
     float cutWas = 0; qe::SoundState beforeRandom, afterRandom;
     auto send = [&] (int cc, int v) { juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m; m.addEvent (juce::MidiMessage::controllerEvent (3, cc, v), 5); proc.processBlock (b, m); }; auto norm = [&] (int v, int p) { return proc.voiceParam (v, p)->getValue(); };
+    std::clock_t drawStart = 0;
     steps.list = {
         { after (1), [&] { proc.setRecording (-1); keys (false); proc.keyboardState.reset(); proc.learnChord (true); keys (true); } },
         { after (4), [&] { keys (false); } },
@@ -178,6 +180,11 @@ int main (int argc, char** argv)
               check (other->numControllers() == 2 && other->controllerFor (qe::GP::mph, true, 0) == 22 && std::abs (other->interfaceScale - 1.25) < 1e-9 && ! text.contains ("midiMap"), "learned controllers and size are kept in the project, not in patch files");
               proc.loadPatchFile (f2); check (proc.numControllers() == 2, "a patch file leaves the controllers alone"); f2.deleteFile(); proc.forgetAllControllers(); proc.interfaceScale = 1; check (proc.numControllers() == 0, "all forgotten"); } },
         { after (8), [] {} } };
+    if (const auto file = juce::SystemStats::getEnvironmentVariable ("QEX_DRAW", {}); file.isNotEmpty())   // processor time of the visible window, page by page
+    {
+        editor.addToDesktop (0); editor.setVisible (true); proc.loadStarterPatch (15); auto* pl = proc.globalParam (qe::GP::gPlay); pl->setValueNotifyingHost (1);
+        for (int pg = 0; pg < 8; ++pg) { steps.list.push_back ({ after (1), [&, pg] { editor.getPanel().showPage (pg); } }); steps.list.push_back ({ after (6), [&] { drawStart = std::clock(); } }); steps.list.push_back ({ after (50), [&, pg] { std::printf ("  page %d: %.0f %% of a core\n", pg, 100.0 * (double) (std::clock() - drawStart) / CLOCKS_PER_SEC / 2.5); } }); }
+    }
     steps.startTimer (50);
     juce::MessageManager::getInstance()->runDispatchLoop();
     if (argc > 1)

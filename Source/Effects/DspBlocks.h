@@ -1,5 +1,6 @@
 #pragma once
 #include "../Core/Math.h"
+#include "../Core/Simd.h"
 #include <array>
 
 namespace qe
@@ -8,14 +9,17 @@ namespace qe
 class StereoDelay
 {
 public:
-    void prepare (int minSamples) { int n = 16; while (n < minSamples + 8) n <<= 1; mask = n - 1; for (auto& b : buf) b.assign ((size_t) n, 0.0f); pos = 0; }
-    void clear() noexcept { for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f); }
-    void write (double l, double r) noexcept { pos = (pos + 1) & mask; buf[0][(size_t) pos] = (float) l; buf[1][(size_t) pos] = (float) r; }
+    void prepare (int minSamples) { int n = 16; while (n < minSamples + 8) n <<= 1; mask = n - 1; for (auto& b : buf) b.assign ((size_t) n, 0.0f); pos = 0; age = 0; }
+    // Costs nothing: what was written before counts as silence from now on. Filling the memory of
+    // sixteen delays at a preset change took longer than a short audio block lasts.
+    void clear() noexcept { age = 0; }
+    void write (double l, double r) noexcept { pos = (pos + 1) & mask; if (age <= mask) ++age; buf[0][(size_t) pos] = (float) l; buf[1][(size_t) pos] = (float) r; }
     // delay 0 = the sample written last
     double read (int ch, double delay) const noexcept
     {
         delay = clamp (delay, 0.0, (double) mask - 4.0);
         const int i = (int) delay; const double t = delay - i; const auto& b = buf[(size_t) ch];
+        if (i + 2 >= age) return young (ch, i, t);
         const double y0 = b[(size_t) ((pos - i) & mask)], y1 = b[(size_t) ((pos - i - 1) & mask)];
         if (i < 1) return lerp (y0, y1, t);
         const double ym = b[(size_t) ((pos - i + 1) & mask)], y2 = b[(size_t) ((pos - i - 2) & mask)];
@@ -25,10 +29,18 @@ public:
     int capacity() const noexcept { return mask - 8; }
     // Absolute positions, for grains and slices that move independently of the write head
     int head() const noexcept { return pos; }
-    double at (int ch, double p) const noexcept { const double f = std::floor (p); const int i = (int) f; const auto& b = buf[(size_t) ch]; return lerp ((double) b[(size_t) (i & mask)], (double) b[(size_t) ((i + 1) & mask)], p - f); }
+    double at (int ch, double p) const noexcept { const double f = fastFloor (p); const int i = (int) f; return lerp (stored (ch, i), stored (ch, i + 1), p - f); }
 private:
+    double stored (int ch, int i) const noexcept { return ((pos - i) & mask) < age ? (double) buf[(size_t) ch][(size_t) (i & mask)] : 0.0; }
+    double young (int ch, int i, double t) const noexcept   // part of the range is older than the last clear()
+    {
+        const double y0 = stored (ch, pos - i), y1 = stored (ch, pos - i - 1); if (i < 1) return lerp (y0, y1, t);
+        const double ym = stored (ch, pos - i + 1), y2 = stored (ch, pos - i - 2);
+        const double c1 = 0.5 * (y1 - ym), c2 = ym - 2.5 * y0 + 2 * y1 - 0.5 * y2, c3 = 0.5 * (y2 - ym) + 1.5 * (y0 - y1);
+        return ((c3 * t + c2) * t + c1) * t + y0;
+    }
     std::array<std::vector<float>, 2> buf;
-    int mask = 15, pos = 0;
+    int mask = 15, pos = 0, age = 0;   // age: samples written since the last clear()
 };
 
 struct OnePole
@@ -53,18 +65,20 @@ class HalfBandIir
     static const double* coefA() noexcept { return kN == 6 ? kSteepA : kLightA; }
     static const double* coefB() noexcept { return kN == 6 ? kSteepB : kLightB; }
 public:
-    void reset() noexcept { for (auto* s : { &ua, &ub, &da, &db }) for (auto& x : *s) x = {};  }
-    void up (double x, double& a, double& b) noexcept { a = chain (ua, coefA(), x); b = chain (ub, coefB(), x); }
-    double down (double first, double second) noexcept { return 0.5 * (chain (da, coefA(), second) + chain (db, coefB(), first)); }
+    void reset() noexcept { for (auto* s : { &us, &ds }) for (auto& x : *s) x = {};  }
+    void up (double x, double& a, double& b) noexcept { const V2 y = chain (us, V2 (x)); a = y.a(); b = y.b(); }
+    double down (double first, double second) noexcept { const V2 y = chain (ds, V2 (second, first)); return 0.5 * (y.a() + y.b()); }
 private:
-    struct S { double x = 0, y = 0; };
+    struct S { V2 x, y; };
     using Chain = std::array<S, kN>;
-    static double chain (Chain& s, const double* c, double x) noexcept
+    // Both chains run side by side.
+    static V2 chain (Chain& s, V2 x) noexcept
     {
-        for (int i = 0; i < kN; ++i) { const double y = s[(size_t) i].x + c[i] * (x - s[(size_t) i].y); s[(size_t) i].x = x; s[(size_t) i].y = y; x = y; }
+        const double *a = coefA(), *b = coefB();
+        for (int i = 0; i < kN; ++i) { const V2 y = s[(size_t) i].x + V2 (a[i], b[i]) * (x - s[(size_t) i].y); s[(size_t) i].x = x; s[(size_t) i].y = y; x = y; }
         return x;
     }
-    Chain ua {}, ub {}, da {}, db {};
+    Chain us {}, ds {};
 };
 
 // Runs a memoryless or slowly varying shaper at four times the sample rate.
@@ -108,7 +122,7 @@ class FrequencyShifter
 {
 public:
     void reset() noexcept { h.reset(); }
-    double process (double x, double phase) noexcept { double re, im; h.process (x, re, im); return re * std::cos (kTwoPi * phase) + im * std::sin (kTwoPi * phase); }
+    double process (double x, double phase) noexcept { double re, im; h.process (x, re, im); return re * fastCos (phase) + im * fastSin (phase); }
 private:
     Hilbert h;
 };
@@ -139,11 +153,16 @@ struct PitchHeads
 private:
     static double match (const StereoDelay& d, double from, double lo, double hi) noexcept
     {
-        constexpr int kPoints = 48; const double span = (hi - lo) * 0.8, step = span / kPoints;
-        double ref[kPoints]; for (int i = 0; i < kPoints; ++i) ref[i] = d.read (0, std::max (from, 1.0) + i * step) + d.read (1, std::max (from, 1.0) + i * step);
+        // Compares the waveform here with every place in the target range. The signal is read once
+        // on a grid; the comparison then takes every third point.
+        constexpr int kPoints = 48, kStride = 3, kGrid = 170; const double coarse = std::max (2.0, (hi - lo) / 160), step = coarse * kStride;
+        const int places = std::min (kGrid, (int) ((hi - lo) / coarse) + 1), count = places + (kPoints - 1) * kStride;
+        double ref[kPoints], grid[kGrid + (kPoints - 1) * kStride]; from = std::max (from, 1.0);
+        for (int i = 0; i < kPoints; ++i) ref[i] = d.read (0, from + i * step) + d.read (1, from + i * step);
+        for (int i = 0; i < count; ++i) grid[i] = d.read (0, lo + i * coarse) + d.read (1, lo + i * coarse);
+        double best = lo, top = -1e30;
+        for (int q = 0; q < places; ++q) { double c = 0, e = 1e-9; for (int i = 0; i < kPoints; ++i) { const double x = grid[q + i * kStride]; c += x * ref[i]; e += x * x; } if (const double v = c / std::sqrt (e); v > top) { top = v; best = lo + q * coarse; } }
         auto score = [&] (double p) { double c = 0, e = 1e-9; for (int i = 0; i < kPoints; ++i) { const double x = d.read (0, p + i * step) + d.read (1, p + i * step); c += x * ref[i]; e += x * x; } return c / std::sqrt (e); };
-        const double coarse = std::max (2.0, (hi - lo) / 160); double best = lo, top = -1e30;
-        for (double p = lo; p <= hi; p += coarse) { const double q = score (p); if (q > top) { top = q; best = p; } }
         for (double w = coarse * 0.5; w > 0.2; w *= 0.5) for (double p : { best - w, best + w }) { const double q = score (p); if (q > top) { top = q; best = p; } }
         return best;
     }

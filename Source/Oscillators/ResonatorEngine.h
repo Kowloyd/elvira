@@ -1,5 +1,6 @@
 #pragma once
 #include "../Core/Math.h"
+#include "../Core/Simd.h"
 #include <array>
 
 namespace qe
@@ -53,12 +54,14 @@ public:
         burst *= burstCoef;
         const double x = cont * 1.6 + external * 0.8;
         double y = 0;
-        for (size_t m = 0; m < (size_t) kModes; ++m)
+        static_assert (kModes % 2 == 0);
+        const V2 xx (x);
+        for (size_t m = 0; m < (size_t) kModes; m += 2)
         {
-            const double a = re[m] + x * drive[m], b = im[m];
-            re[m] = a * cr[m] - b * ci[m];
-            im[m] = a * ci[m] + b * cr[m];
-            y += im[m] * gain[m];
+            const V2 a = V2::load (&re[m]) + xx * V2::load (&drive[m]), b = V2::load (&im[m]), c = V2::load (&cr[m]), s = V2::load (&ci[m]);
+            (a * c - b * s).store (&re[m]);
+            const V2 out = a * s + b * c; out.store (&im[m]);
+            const V2 g = out * V2::load (&gain[m]); y += g.a(); y += g.b();
         }
         y = lerp ((cont + hit) * 0.6 + external * 0.5, y, set.resonance);
         return 1.5 * softSat (y / 1.5);   // bounded, whatever drives it

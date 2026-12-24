@@ -197,7 +197,9 @@ void FxPage::rebindVoice() { for (auto* c : controls) c->rebind(); updateSlotLab
 
 void FxPage::refresh()
 {
-    updateSlotLabels(); rack->repaint(); flow->repaint();
+    updateSlotLabels();
+    watch << module << ctx.voice; for (int k : ctx.proc.effectOrder) watch << k << globalInt (moduleParam (k, 0)); for (int p : { GP::tbOn, GP::dsOn, GP::mfOn, GP::gRoute, GP::gDual, GP::fbOn }) watch << globalInt (p); for (int v = 0; v < qe::kNumVoices; ++v) { auto* q = ctx.proc.voiceParam (v, VP::vChain); watch << q->getValue(); }
+    if (watch.changed()) { rack->repaint(); flow->repaint(); }
     byParam[2000 + GP::gCross]->setRelevant (globalInt (GP::gRoute) == qe::RoutingMode::CrossVoice);
     for (int s = 0; s < 2; ++s) { const int b = s ? VP::x2Type : VP::x1Type; const bool sync = voiceInt (b + 9) > 0 && qe::voiceFx[voiceInt (b)].sync; byParam[b + 1]->setRelevant (! sync); byParam[b + 10]->setRelevant (sync); }
     const bool sync = qe::masterFx[module].sync && globalInt (moduleParam (module, 9)) > 0; byParam[2000 + moduleParam (module, 1)]->setRelevant (! sync); byParam[2000 + moduleParam (module, 10)]->setRelevant (sync);

@@ -22,7 +22,7 @@ private:
     std::array<double, 8> lfo {}; std::array<OnePole, 16> filt; double time = 0, env = 0, fbL = 0, fbR = 0;
     FrequencyShifter shifter[2]; Stft stft; SpectralHold hold; PitchHeads heads[2];
     struct Grain { bool on = false; double pos = 0, inc = 1, age = 0, len = 1, gl = 1, gr = 1; }; std::array<Grain, 48> grains; double wait = 0;
-    std::vector<std::complex<float>> specL, specR; int specFrames = 0, specPos = 0; std::vector<float> binRandom;
+    std::vector<std::complex<float>> specL, specR; int specFrames = 0, specPos = 0, specAge = 0; std::vector<float> binRandom;
     long long lastCycle = -1; double cyclePos = 0, slicePos = 0, sliceRatio = 1, held[2] {}, holdPhase = 0; int sliceLen = 0, sliceAge = 0; bool sliceOn = false, sliceReverse = false;
     std::array<double, 4> net {};
 };

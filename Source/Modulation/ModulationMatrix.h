@@ -48,7 +48,7 @@ private:
     std::array<int, kNumVoices> destCount {};
     std::array<std::array<bool, VP::count>, kNumVoices> modulated {};
     std::array<bool, GP::count> globalModulated {};
-    std::array<bool, kNumVoices> needC {};
+    std::array<int, kNumVoices> needs {};
 
     std::array<std::array<double, kNumVoices + 1>, ModPatch::kSlots> slewState {};
     std::array<std::array<double, VP::count>, kNumVoices> smoothBase {}, sum {};

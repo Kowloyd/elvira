@@ -107,6 +107,7 @@ struct VoiceMod
     const bool* modulated = nullptr;            // per voice parameter
     double pitch[3] {};                         // semitones: A, B, C
     AudioConnection* audio = nullptr; int audioCount = 0;
-    bool needOscC = false, writeTaps = false;
+    int needs = 0;                              // oscillators that a cable or S&H listens to: 1 A, 2 B, 4 C
+    bool writeTaps = false;
 };
 } // namespace qe

@@ -18,10 +18,9 @@ public:
     // |increment| in cycles per sample decides how many harmonics fit below Nyquist.
     static int levelFor (double inc) noexcept
     {
-        inc = std::abs (inc);
-        int lvl = 0;
-        double top = 512.0 * inc;
-        while (top > 0.5 && lvl < kLevels - 1) { top *= 0.5; ++lvl; }
+        const double x = std::abs (inc) * 1024.0; if (! (x > 1.0)) return 0;
+        uint64_t bits; std::memcpy (&bits, &x, sizeof bits);   // the logarithm, rounded up, is in the exponent
+        const int lvl = std::min ((int) (bits >> 52) - 1023 + ((bits & 0xFFFFFFFFFFFFFull) != 0), kLevels - 1);
         return lvl;
     }
 

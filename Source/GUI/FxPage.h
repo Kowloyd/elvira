@@ -30,5 +30,5 @@ private:
     std::array<int, 2> shownType { -1, -1 };
     std::unique_ptr<Rack> rack; std::unique_ptr<Flow> flow;
     juce::TextButton left { "<" }, right { ">" };
-    int module = 0;
+    int module = 0; Watch watch;
 };

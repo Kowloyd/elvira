@@ -32,5 +32,5 @@ private:
     juce::OwnedArray<ParamControl> controls;
     std::map<int, ParamControl*> byParam;   // voice index, or 2000 + global index
     Lane lane = Note;
-    int seenVersion = -1;
+    int seenVersion = -1; Watch watch;
 };

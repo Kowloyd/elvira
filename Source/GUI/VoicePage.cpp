@@ -114,7 +114,8 @@ void VoicePage::refresh()
     for (int p : { GP::gnRoot, GP::gnRange, GP::gnDensity, GP::gnLength, GP::gnMutate, GP::gnScale, GP::gnDiv }) global (p)->setRelevant (mode == 7);
     global (GP::gLayers)->setRelevant (mode == 5); voice (VP::vMidi)->setRelevant (mode == 4); voice (VP::vLow)->setRelevant (mode == 6); voice (VP::vHigh)->setRelevant (mode == 6);
     learn.setColour (juce::TextButton::buttonColourId, proc.isLearningChord() ? look::rust.darker (0.4f) : look::steel.brighter (0.08f)); learn.setButtonText (proc.isLearningChord() ? "Play..." : "Learn");
-    zones->repaint();
+    watch << ctx.voice << mode << chord; for (int v = 0; v < qe::kNumVoices; ++v) for (int p : { VP::vLow, VP::vHigh, VP::vOn, VP::drOn, VP::drByHz, VP::drFreq, VP::drNote }) watch << voiceValue (v, p);
+    if (watch.changed()) zones->repaint();
     juce::String now; now << mode << proc.scaleName << system << proc.harmony.degrees << message; for (int i = 0; i < proc.harmony.memoryCount; ++i) now << " " << proc.harmony.memory[(size_t) i];
     if (now != shownTexts) { shownTexts = now; repaint(); }
 }

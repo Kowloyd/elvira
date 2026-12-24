@@ -12,6 +12,16 @@ inline void quickConnect (QexProcessor& proc, int source, int dest, int targetVo
     proc.mods.slots[(size_t) slot] = c; proc.commitModulation();
 }
 
+// Notices whether anything that a drawing depends on has changed, so that still pictures are not drawn again.
+class Watch
+{
+public:
+    Watch& operator<< (double x) { sum = (sum ^ (juce::uint64) std::llround (x * 4096.0)) * 1099511628211ull; return *this; }
+    bool changed() { const bool c = sum != last; last = sum; sum = 14695981039346656037ull; return c; }
+private:
+    juce::uint64 sum = 14695981039346656037ull, last = 0;
+};
+
 // Which voice the panel edits, and whether edits go to all eight.
 struct EditContext { QexProcessor& proc; int voice = 0; bool linked = true; };
 

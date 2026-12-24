@@ -146,14 +146,14 @@ void SynthEngine::updateSources (int n)
         // Random walk between held values; Smoothness sets how much of each step is a glide.
         gen.randomPos += p[VP::rndRate] * dt;
         {
-            const double c = std::floor (gen.randomPos), t = gen.randomPos - c, w = p[VP::rndSmooth];
+            const double c = fastFloor (gen.randomPos), t = gen.randomPos - c, w = p[VP::rndSmooth];
             const double x = w > 0 ? clamp (t / w, 0.0, 1.0) : 1.0;
             s[ModSrc::Random] = lerp (hashRandom ((long long) c - 1, gen.seed), hashRandom ((long long) c, gen.seed), 0.5 - 0.5 * std::cos (kPi * x));
         }
         gen.holdPos += p[VP::shRate] * dt;
         if (gen.holdPos >= 1.0)
         {
-            gen.holdPos -= std::floor (gen.holdPos);
+            gen.holdPos -= fastFloor (gen.holdPos);
             static constexpr int map[8] = { 0, ModSrc::Lfo1, ModSrc::Lfo2, ModSrc::ModEnv, ModSrc::OscA, ModSrc::OscB, ModSrc::OscC, ModSrc::VoiceOut };
             const int in = (int) p[VP::shSource];
             gen.held = in == 0 ? modRng.bi() : s[(size_t) map[in]];
@@ -398,10 +398,10 @@ void SynthEngine::updateDrones (int n)
         else { const int note = std::clamp ((int) raw[VP::drNote] + (g[GP::drKeys] > 0.5 ? keyShift : 0), 0, 127); pitch = note + tuned (note); }
 
         if (! frozen) { d.drift += p[VP::drRate] * dt; d.move += p[VP::drMoveRate] * dt; }
-        auto smoothRandom = [] (double x, uint64_t salt) { const double c = std::floor (x), t = x - c; return lerp (hashRandom ((long long) c, salt), hashRandom ((long long) c + 1, salt), t * t * (3 - 2 * t)); };
+        auto smoothRandom = [] (double x, uint64_t salt) { const double c = fastFloor (x), t = x - c; return lerp (hashRandom ((long long) c, salt), hashRandom ((long long) c + 1, salt), t * t * (3 - 2 * t)); };
         const uint64_t salt = (uint64_t) v * 7 + 300;
         const double drift = p[VP::drDrift] * p[VP::drDrift] * 1.5 * smoothRandom (d.drift, salt);   // up to 1.5 semitones
-        const long long stepNo = (long long) std::floor (d.move); double jump = 0;
+        const long long stepNo = (long long) fastFloor (d.move); double jump = 0;
         if (p[VP::drMove] > 0 && hashRandom (stepNo, salt + 1) * 0.5 + 0.5 < p[VP::drMove]) { static constexpr int steps[8] = { -12, -7, -5, -2, 2, 5, 7, 12 }; jump = steps[(int) ((hashRandom (stepNo, salt + 2) * 0.5 + 0.5) * 7.999)]; }
         const double evolve = effGlobal[GP::drEvolve] * 5.0 * smoothRandom (evolveClock / (18.0 + 3.7 * v), salt + 3);   // slow glide of up to five semitones
         double shift = jump + d.sequence; if (shift != 0 && ! tuning.isPlain()) shift = tuning.quantize (pitch + shift) - pitch;
@@ -421,7 +421,7 @@ void SynthEngine::updateDrones (int n)
 void SynthEngine::updateGenerative (int v)
 {
     const auto& p = effGlobal; const int L = Generative::lengths[v & 7];
-    const long long lap = (long long) std::floor (std::floor (sequencerPosition (v) + 1e-6) / L);
+    const long long lap = (long long) fastFloor (fastFloor (sequencerPosition (v) + 1e-6) / L);
     const double key = p[GP::gnDensity] + 3 * p[GP::gnLength] + 7 * p[GP::gnMutate] + 11 * params.global[GP::gnRange] + 101 * params.global[GP::gnRoot] + 10007 * params.global[GP::gnScale] + 1e6 * keyShift;
     if (lap == generatedLap[(size_t) v] && std::abs (key - generatedKey[(size_t) v]) < 1e-3) return;
     generatedLap[(size_t) v] = lap; generatedKey[(size_t) v] = key;
@@ -640,7 +640,7 @@ void SynthEngine::record (const Event& e)
         k.velocity = (float) e.value; k.pos = running ? sequencerPosition (s) : 0;
         if (running)
         {
-            const long long n = (long long) std::floor (k.pos + 0.5) / std::max (1, (int) params.voice[(size_t) s][VP::sqRepeat]);
+            const long long n = (long long) fastFloor (k.pos + 0.5) / std::max (1, (int) params.voice[(size_t) s][VP::sqRepeat]);
             k.step = StepSequencer::order (n, (int) params.voice[(size_t) s][VP::sqMode] == StepSequencer::Random ? 0 : (int) params.voice[(size_t) s][VP::sqMode], length, 0);
         }
         else { k.step = recordCursor; recordCursor = (recordCursor + 1) % length; }

@@ -68,6 +68,16 @@ public:
     }
 
     size_t destCount() const { return dests.size(); }
+    // Repaints only the lights whose brightness has visibly changed.
+    void refreshLights()
+    {
+        const auto& live = page.ctx.proc.live();
+        for (size_t i = 0; i < sources.size(); ++i)
+        {
+            const int v = (int) (juce::jlimit (0.0f, 1.0f, std::abs (live.sourceView (page.ctx.voice, sources[i].code))) * 10.0f + 0.5f);
+            if (v != lights[i]) { lights[i] = v; repaint (sources[i].area.withWidth (15).toNearestInt()); }
+        }
+    }
     void showPage (int p) { shown = p; hover = nullptr; for (int i = 0; i < tabs.size(); ++i) tabs[i]->setColour (juce::TextButton::buttonColourId, i == p ? look::groove.brighter (0.15f) : look::steel); repaint(); }
     void reveal (int dest) { for (auto& j : dests) if (j.code == dest && j.page != shown) showPage (j.page); }
 
@@ -80,14 +90,16 @@ public:
         std::array<bool, ModSrc::count> srcUsed {}; std::map<int, bool> dstUsed;
         for (auto& c : mods.slots) if (c.source) { srcUsed[(size_t) c.source] = true; dstUsed[c.dest] = true; }
 
-        for (auto& t : titles) if (t.page == shown) { g.setColour (look::bone); g.setFont (look::print (11.5f, true)); g.drawText (t.text, t.area, juce::Justification::centredLeft, false); }
+        const auto clip = g.getClipBounds().toFloat();
+        for (auto& t : titles) if (t.page == shown && clip.intersects (t.area)) { g.setColour (look::bone); g.setFont (look::print (11.5f, true)); g.drawText (t.text, t.area, juce::Justification::centredLeft, false); }
         for (auto& j : sources)
         {
+            if (! clip.intersects (j.area)) continue;
             const float v = std::abs (live.sourceView (voice, j.code));
             const auto col = cableColour (j.code);
             drawJack (g, j, j.code == armed || j.code == dragSource ? look::bone : col, srcUsed[(size_t) j.code], juce::jlimit (0.0f, 1.0f, v), &j == hover);
         }
-        for (auto& j : dests) if (j.page == shown) drawJack (g, j, look::faded, dstUsed.count (j.code) > 0, 0, &j == hover);
+        for (auto& j : dests) if (j.page == shown && clip.intersects (j.area)) drawJack (g, j, look::faded, dstUsed.count (j.code) > 0, 0, &j == hover);
 
         for (int pass = 0; pass < 2; ++pass)
             for (int i = 0; i < qe::ModPatch::kSlots; ++i)
@@ -193,7 +205,7 @@ private:
     }
 
     ModPage& page;
-    std::vector<Jack> sources, dests;
+    std::vector<Jack> sources, dests; std::array<int, ModSrc::count> lights {};
     std::vector<Title> titles;
     juce::OwnedArray<juce::TextButton> tabs; int shown = 0;
     const Jack* hover = nullptr;
@@ -435,8 +447,8 @@ void ModPage::rebindVoice() { for (auto* c : controls) c->rebind(); lfoView->rep
 
 void ModPage::refresh()
 {
-    if (seenVersion != ctx.proc.modVersion) { seenVersion = ctx.proc.modVersion; list->rebuild(); loadEditor(); }
-    bay->repaint(); lfoView->repaint();
+    if (seenVersion != ctx.proc.modVersion) { seenVersion = ctx.proc.modVersion; list->rebuild(); loadEditor(); bay->repaint(); }
+    bay->refreshLights(); lfoView->repaint();
     auto val = [this] (int k) { auto* p = lfoByParam[(size_t) lfoShown][(size_t) k]->param(); return p->convertFrom0to1 (p->getValue()); };
     auto& L = lfoByParam[(size_t) lfoShown];
     L[1]->setRelevant (val (2) < 0.5f); L[3]->setRelevant (val (2) > 0.5f); L[11]->setRelevant ((int) val (0) == qe::Lfo::Pulse);

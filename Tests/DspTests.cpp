@@ -181,8 +181,32 @@ static void testAliasing()
     for (double f : { 18000.0, 26500.0 })
     {
         d.reset(); double pk = 0;
-        for (int i = 0; i < 4000; ++i) { double x[2] = { std::sin (kTwoPi * f * (2 * i) / 96000), std::sin (kTwoPi * f * (2 * i + 1) / 96000) }; const double y = d.process (x); if (i > 500) pk = std::max (pk, std::abs (y)); }
+        for (int i = 0; i < 4000; ++i) { V2 x[2] = { { std::sin (kTwoPi * f * (2 * i) / 96000), 0.0 }, { std::sin (kTwoPi * f * (2 * i + 1) / 96000), 0.0 } }; const V2 y = d.process (x); if (i > 500) pk = std::max ({ pk, std::abs (y.a()), std::abs (y.b()) * 1e6 }); }   // the right side stays silent
         if (f < 20000) CHECK (std::abs (dB (pk)) < 0.05, "pass band %.3f dB", dB (pk)); else CHECK (dB (pk) < -75, "stop band %.1f dB", dB (pk));
+    }
+}
+
+// The fast replacements against the library, and delays that are cleared without being filled.
+static void testFastMath()
+{
+    double e = 0, si = 0, th = 0, ta = 0; bool rounding = true;
+    for (double x = -40; x < 40; x += 0.000731) { e = std::max (e, std::abs (fastExp2 (x) / std::exp2 (x) - 1)); si = std::max (si, std::abs (fastSin (x) - std::sin (kTwoPi * std::remainder (x, 1.0)))); th = std::max (th, std::abs (exactTanh (x * 0.3) - std::tanh (x * 0.3))); rounding &= fastFloor (x) == std::floor (x) && fastRound (x) == std::round (x); }
+    for (double x : { 0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 2.5, -2.5, 1e9 + 0.5, -1e9 - 0.5, 0.49999999999999994, -1e-300 }) rounding &= fastFloor (x) == std::floor (x) && fastRound (x) == std::round (x);
+    for (double x = 0.0001; x < 1.45; x += 0.00013) ta = std::max (ta, std::abs (fastTan (x) / std::tan (x) - 1));
+    CHECK (e < 1e-9 && si < 1e-9 && th < 1e-9 && ta < 1e-9 && rounding, "exp2 %.1e, sin %.1e, tanh %.1e, tan %.1e, rounding %d", e, si, th, ta, rounding);
+    for (double inc = 1e-6; inc < 2; inc *= 1.0007) { int lvl = 0; double top = 512 * inc; while (top > 0.5 && lvl < MipWave::kLevels - 1) { top *= 0.5; ++lvl; } if (MipWave::levelFor (inc) != lvl || MipWave::levelFor (-inc) != lvl) { CHECK (false, "level for %g", inc); break; } }
+    for (int l = 0; l < 10; ++l) CHECK (MipWave::levelFor (std::exp2 (l - 10)) == l, "level at the edge %d", l);
+
+    StereoDelay a, b; a.prepare (500); b.prepare (500); Rng r; for (int i = 0; i < 1500; ++i) a.write (r.bi(), r.bi()); a.clear(); double d = 0;   // a: used, then cleared; b: new
+    for (int i = 0; i < 1500; ++i) { const double x = r.bi(), y = r.bi(); a.write (x, y); b.write (x, y); for (double t : { 0.0, 0.4, 1.7, 5.5, 60.25, 333.9, 499.0 }) d = std::max ({ d, std::abs (a.read (0, t) - b.read (0, t)), std::abs (a.read (1, t) - b.read (1, t)), std::abs (a.at (0, a.head() - t) - b.at (0, b.head() - t)) }); }
+    CHECK (d < 1e-9, "a cleared delay differs from a new one by %g", d);
+    auto one = std::make_unique<Reverb>(); Reverb::Settings s;
+    for (auto type : { Reverb::Hall, Reverb::Shimmer, Reverb::Dark })
+    {
+        one->prepare (48000, type); double l[32], q[32], before = 0, after = 0;
+        for (int i = 0; i < 6000; ++i) { for (int k = 0; k < 32; ++k) l[k] = q[k] = r.bi(); one->process (s, l, q, 32); before = std::max (before, std::abs (l[5])); }
+        one->clear(); for (int i = 0; i < 6000; ++i) { std::fill (l, l + 32, 0.0); std::fill (q, q + 32, 0.0); one->process (s, l, q, 32); for (int k = 0; k < 32; ++k) after = std::max ({ after, std::abs (l[k]), std::abs (q[k]) }); }
+        CHECK (before > 0.01 && after == 0, "reverb %d: %.3f before clear(), %g after", (int) type, before, after);
     }
 }
 
@@ -1280,7 +1304,7 @@ int main (int argc, char** argv)
 {
     struct { const char* name; void (*fn)(); } tests[] = {
         { "parameter table", testParameterTable }, { "frequency accuracy", testFrequencyAccuracy }, { "oscillator output", testAllOscillatorTypes },
-        { "aliasing", testAliasing }, { "oscillator sync", testSync }, { "FM", testFm }, { "filter response", testFilterResponse }, { "filter resonance", testFilterResonance },
+        { "aliasing", testAliasing }, { "fast math", testFastMath }, { "oscillator sync", testSync }, { "FM", testFm }, { "filter response", testFilterResponse }, { "filter resonance", testFilterResonance },
         { "envelope timing", testEnvelopeTiming }, { "clicks", testClicks }, { "voice allocation and stealing", testAllocation }, { "MIDI", testMidi }, { "MPE", testMpe },
         { "glide", testGlide }, { "stereo", testStereo }, { "independent voices", testIndependentVoices }, { "user wavetable", testUserWavetable },
         { "feedback stability", testFeedbackStability }, { "random stress", testRandomStress }, { "sample rate and quality changes", testSampleRateChange }, { "LFO", testLfo }, { "clock", testClock }, { "connection shaping", testConnectionShaping }, { "modulation routing", testModulationRouting }, { "cross-voice modulation", testCrossVoice }, { "modulation stress", testModulationStress }, { "sequencer timing", testSequencerTiming }, { "sequencer modes", testSequencerModes }, { "sequencer voices", testSequencerVoices }, { "arpeggiator", testArpeggiator }, { "recording", testRecording }, { "sequencer stress", testSequencerStress }, { "voice effects", testVoiceEffects }, { "reverbs", testReverbs }, { "master effects", testMasterEffects }, { "routing chains", testRouting }, { "feedback matrix", testFeedbackMatrix }, { "effects stress", testEffectsStress }, { "effects load", testEffectsCpu }, { "wave editing", testWaveEditing }, { "tuning", testTuning }, { "chords", testChords }, { "play modes", testPlayModes }, { "drones", testDrones }, { "morph", testMorph }, { "performance stress", testPerformanceStress }, { "randomizer", testRandomizer }, { "starter patches", testStarterPatches }, { "cpu", testCpu } };
