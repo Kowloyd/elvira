@@ -4,7 +4,10 @@ cmake_minimum_required(VERSION 3.22)
 set(QEX_PRODUCT_NAME "Queen Elmyra Expanded" CACHE STRING "Name shown by hosts")
 set(QEX_COMPANY_NAME "Independent" CACHE STRING "Manufacturer shown by hosts")
 
-project(QueenElmyraExpanded VERSION 0.9.0 LANGUAGES C CXX)
+project(QueenElmyraExpanded VERSION 1.0.0 LANGUAGES C CXX)
+
+# Windows: the runtime is built in, so no Visual C++ package has to be installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(QEX_BUILD_PLUGIN "Build VST3 / AU / Standalone (needs JUCE)" ON)
 option(QEX_BUILD_TESTS  "Build the DSP tests and tools" ON)
@@ -89,6 +92,7 @@ if(QEX_BUILD_PLUGIN)
         PLUGIN_CODE Qelx
         FORMATS ${QEX_FORMATS}
         IS_SYNTH TRUE
+        ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/icon.png"
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE

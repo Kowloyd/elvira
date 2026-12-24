@@ -179,7 +179,7 @@ int main (int argc, char** argv)
               juce::MemoryBlock project; proc.interfaceScale = 1.25; proc.getStateInformation (project); const auto f2 = juce::File::createTempFile ("qexpatch"); proc.savePatchFile (f2); const auto text = f2.loadFileAsString(); const auto other = std::make_unique<QexProcessor>(); other->setStateInformation (project.getData(), (int) project.getSize());
               check (other->numControllers() == 2 && other->controllerFor (qe::GP::mph, true, 0) == 22 && std::abs (other->interfaceScale - 1.25) < 1e-9 && ! text.contains ("midiMap"), "learned controllers and size are kept in the project, not in patch files");
               proc.loadPatchFile (f2); check (proc.numControllers() == 2, "a patch file leaves the controllers alone"); f2.deleteFile(); proc.forgetAllControllers(); proc.interfaceScale = 1; check (proc.numControllers() == 0, "all forgotten"); } },
-        { after (8), [] {} } };
+        { after (1), [&] { proc.keyboardState.reset(); } }, { after (8), [] {} } };
     if (const auto file = juce::SystemStats::getEnvironmentVariable ("QEX_DRAW", {}); file.isNotEmpty())   // processor time of the visible window, page by page
     {
         editor.addToDesktop (0); editor.setVisible (true); proc.loadStarterPatch (15); auto* pl = proc.globalParam (qe::GP::gPlay); pl->setValueNotifyingHost (1);
@@ -195,12 +195,13 @@ int main (int argc, char** argv)
             if (pg == 2) { proc.loadStarterPatch (15); auto* pl = proc.globalParam (qe::GP::gPlay); pl->setValueNotifyingHost (1); run (proc, 1.3, {}); sp.refresh(); }
             if (pg == 3) { proc.loadStarterPatch (20); run (proc, 1.5, { 33, 40, 48 }); fp.showModule (qe::MFx::TapeEcho); fp.refresh(); }
             if (pg == 4) { proc.loadStarterPatch (24); run (proc, 1.5, { 60, 67 }); editor.getPanel().voicePage().refresh(); }
-            if (pg == 0) { proc.learnMode = true; proc.armMidi ({ qe::VP::fCut, 1 }); }
+            if (pg == 0 && argc > 3) { proc.presets.load (*proc.presets.get ("factory/Royal Poly")); run (proc, 0.6, { 48, 55, 64, 71 }); }
+            if (pg == 0 && argc <= 3) { proc.learnMode = true; proc.armMidi ({ qe::VP::fCut, 1 }); }
             if (pg == 1) proc.cancelMidiLearn();
             if (pg == 7) { auto& b = editor.getPanel().presetPage(); proc.presets.setFavourite (proc.presets.all()[80], true); proc.presets.setFavourite (proc.presets.all()[77], true); PresetManager::Filter f; f.category = "Cinematic"; b.setFilter (f); b.select ("factory/Brass Citadel", true); editor.getPanel().refreshNow(); }
             if (pg == 6) { proc.loadStarterPatch (0); auto& wp = editor.getPanel().wavePage(); wp.start (0); wp.useInOscillator(); run (proc, 0.5, { 48 }); wp.refresh(); }
             if (pg == 5) { proc.loadStarterPatch (24); proc.lockedParts = 0x84; run (proc, 1.0, { 60 }); editor.getPanel().performPage().refresh(); }
-            editor.setSize (1200, 850);
+            editor.getPanel().refreshNow(); editor.setSize (1200, 850);
             const auto img = editor.createComponentSnapshot (editor.getLocalBounds());
             const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile (pg == 7 ? "presets.png" : pg == 6 ? "wavetable.png" : pg == 5 ? "perform.png" : pg == 4 ? "voice.png" : pg == 3 ? "effects.png" : pg == 2 ? "sequencer.png" : pg ? "modulation.png" : "sound.png");
             out.deleteFile(); juce::FileOutputStream s (out); juce::PNGImageFormat().writeImageToStream (img, s);

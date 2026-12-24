@@ -43,6 +43,46 @@ jobs:
           cp -R build/QueenElmyraExpanded_artefacts/Release/AU/*.component ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
           auval -v aumu Qelx Qexi
+      - name: Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Select-Object -Last 3 }
+          & $iscc /Qp Installer\setup.iss; if ($LASTEXITCODE) { exit 1 }
+          $dll = Get-ChildItem build -Recurse -Filter "Queen Elmyra Expanded.vst3" -File | Select-Object -First 1
+          $dumpbin = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe | Where-Object FullName -match 'Hostx64.x64' | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents $dll.FullName | Select-String '\.dll'; $deps
+          if ($deps -match 'VCRUNTIME|MSVCP') { throw 'The plugin needs the Visual C++ package' }
+      - name: Official validators
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -sSfL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip; Expand-Archive pluginval.zip pluginval
+          git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git ../vst3sdk
+          cmake -S ../vst3sdk -B ../vst3build -A x64 -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_CREATE_PLUGIN_LINK=OFF | Select-Object -Last 2
+          cmake --build ../vst3build --config Release --target validator --parallel 3 | Select-Object -Last 2
+      - name: Install, validate, remove
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem installer-output\*.exe)[0].FullName
+          $check = (Get-ChildItem build -Recurse -Filter qex_hostcheck.exe)[0].FullName
+          $validator = (Get-ChildItem ../vst3build -Recurse -Filter validator.exe)[0].FullName
+          Installer\check.ps1 -Setup $setup -HostCheck $check -Pluginval (Resolve-Path pluginval\pluginval.exe).Path -Validator $validator
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: Validation-logs
+          path: |
+            validator.txt
+            pluginval-log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: QueenElmyraExpanded-Installer
+          path: installer-output/*.exe
       - uses: actions/upload-artifact@v4
         with:
           name: QueenElmyraExpanded-${{ matrix.name }}
